@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.cache/
+.output/
+.vinxi/
+.tanstack/
+.zcode/
+data/
+.env
+.env.local
+*.log
+.DS_Store

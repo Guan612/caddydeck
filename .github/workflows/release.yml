@@ -1,0 +1,64 @@
+name: Release Linux Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.8.0
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck & Tests
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Build production web & server bundle
+        run: pnpm build
+
+      - name: Build Linux x64 & arm64 single-file binaries
+        run: |
+          node scripts/build-binary.mjs --target=linux-x64
+          node scripts/build-binary.mjs --target=linux-arm64
+          cd dist/release
+          sha256sum ddns-proxy-dashboard-linux-* > SHA256SUMS.txt
+          ls -lh
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/release/ddns-proxy-dashboard-linux-x64
+            dist/release/ddns-proxy-dashboard-linux-arm64
+            dist/release/SHA256SUMS.txt
+            deploy/install.sh
+            deploy/uninstall.sh

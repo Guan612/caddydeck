@@ -1,0 +1,22 @@
+[Unit]
+Description=DDNS Proxy Dashboard Control Plane
+After=network-online.target caddy-dashboard.service
+Wants=network-online.target caddy-dashboard.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ddns-proxy-dashboard
+EnvironmentFile=-/etc/ddns-proxy-dashboard/dashboard.env
+Environment=NODE_ENV=production
+Environment=HOST=0.0.0.0
+Environment=PORT=9659
+Environment=DATA_DIR=/var/lib/ddns-proxy-dashboard
+Environment=CADDY_ADMIN_URL=http://127.0.0.1:2019
+Environment=ACME_CHALLENGE_UPSTREAM=127.0.0.1:9659
+ExecStart=/usr/bin/env node /opt/ddns-proxy-dashboard/dist/prod-server.mjs
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

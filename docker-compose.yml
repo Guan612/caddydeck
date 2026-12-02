@@ -1,0 +1,36 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: ddns-proxy-caddy
+    restart: unless-stopped
+    # host 网络模式用于直接获取宿主机 IPv6、绑定任意自定义反代端口，并通过 127.0.0.1:2019 与面板通信
+    network_mode: host
+    command: ["caddy", "run", "--config", "/etc/caddy/init.json", "--resume"]
+    volumes:
+      - ./deploy/caddy/caddy-init.json:/etc/caddy/init.json:ro
+      - ./data/certs:/data/certs:ro
+      - ./data/caddy-state:/data
+      - ./data/caddy-config:/config
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ddns-proxy-dashboard
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - caddy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 9659
+      DATA_DIR: /app/data
+      CADDY_ADMIN_URL: http://127.0.0.1:2019
+      # Caddy 容器内挂载的证书目录路径（需与上方 ./data/certs:/data/certs 保持一致）
+      CADDY_CERTS_DIR: /data/certs
+      ACME_CHALLENGE_UPSTREAM: 127.0.0.1:9659
+      COOKIE_SECURE: "false"
+      # 可选：固定主密钥（不填则自动生成并持久化在 ./data/.secret.key）
+      # APP_SECRET: "replace-with-your-random-hex-secret"
+    volumes:
+      - ./data:/app/data
