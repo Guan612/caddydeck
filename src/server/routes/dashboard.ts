@@ -12,6 +12,7 @@ import {
   dnsProviders,
   getDb,
   proxyHosts,
+  recordAuditLog,
 } from '@/server/db'
 import { listCertificates } from '@/server/services/acme.service'
 import { getCaddyStatus } from '@/server/services/caddy.service'
@@ -20,6 +21,7 @@ import {
   listNetworkInterfaces,
   refreshPublicIpSnapshot,
 } from '@/server/services/ip-detector'
+import { checkForUpdate, performSelfUpdate } from '@/server/services/update.service'
 
 export const dashboardRoutes = new Hono<AuthEnv>()
 dashboardRoutes.use('*', requireAuth)
@@ -132,4 +134,27 @@ dashboardRoutes.get('/audit-logs', async (c) => {
   const db = getDb()
   const items = await db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100)
   return c.json({ items })
+})
+
+dashboardRoutes.get('/system/update', async (c) => {
+  const force = c.req.query('force') === 'true'
+  const info = await checkForUpdate({ force })
+  return c.json(info)
+})
+
+dashboardRoutes.post('/system/update/apply', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { ghProxy?: string }
+  try {
+    const res = await performSelfUpdate({ ghProxy: body.ghProxy })
+    const user = c.get('user')
+    await recordAuditLog({
+      actor: user.username,
+      action: 'system.update',
+      targetType: 'system',
+      detail: `执行一键在线升级至 v${res.version}，即将重启服务`,
+    })
+    return c.json({ ok: true, ...res })
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400)
+  }
 })

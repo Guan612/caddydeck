@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute } from '@tanstack/react-router'
-import { Braces, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Braces, CheckCircle2, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import {
   ConfirmModal,
@@ -22,11 +22,13 @@ import {
   useCertificates,
   useCreateProxyHost,
   useDeleteProxyHost,
+  useDomains,
   useProxyHosts,
   useSettings,
   useUpdateProxyHost,
 } from '@/hooks/api'
-import type { ProxyHostDTO } from '@/lib/schemas'
+import { domainMatchesPattern, formatFqdn } from '@/lib/format'
+import type { ManagedDomainDTO, ProxyHostDTO } from '@/lib/schemas'
 
 export const Route = createFileRoute('/_app/proxies')({
   component: ProxiesPage,
@@ -43,9 +45,16 @@ interface BasicAuthInput {
   password: string
 }
 
+interface DomainEntryInput {
+  subdomain: string
+  rootDomain: string
+}
+
 interface FormValues {
   name: string
-  domains: string
+  domainInputMode: 'root' | 'manual'
+  domainEntries: DomainEntryInput[]
+  manualDomains: string
   listenPort: number | null
   httpPort: number | null
   upstreams: string
@@ -83,10 +92,63 @@ const IpLine = z
   .trim()
   .regex(/^([0-9a-fA-F:.]+)(\/\d{1,3})?$/, '存在无效 IP/CIDR')
 
+function assembleProxyDomains(v: {
+  domainInputMode: 'root' | 'manual'
+  domainEntries: DomainEntryInput[]
+  manualDomains: string
+}): string[] {
+  if (v.domainInputMode === 'manual') {
+    return Array.from(
+      new Set(
+        v.manualDomains
+          .split(/[\n,]/)
+          .map((d) => d.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    )
+  }
+  const out: string[] = []
+  for (const row of v.domainEntries) {
+    const root = row.rootDomain.trim().toLowerCase()
+    if (!root) continue
+    const sub = row.subdomain.trim().toLowerCase() || '@'
+    out.push(formatFqdn(root, sub))
+  }
+  return Array.from(new Set(out))
+}
+
+function splitExistingDomainsToEntries(
+  existingDomains: string[],
+  managedDomains: ManagedDomainDTO[],
+): { matchedAll: boolean; entries: DomainEntryInput[] } {
+  if (managedDomains.length === 0 || existingDomains.length === 0) {
+    return { matchedAll: false, entries: [] }
+  }
+  const sortedRoots = [...managedDomains]
+    .map((d) => d.domain.toLowerCase())
+    .sort((a, b) => b.length - a.length)
+
+  const entries: DomainEntryInput[] = []
+  for (const fqdn of existingDomains) {
+    const clean = fqdn.toLowerCase()
+    const matchedRoot = sortedRoots.find((r) => clean === r || clean.endsWith(`.${r}`))
+    if (!matchedRoot) {
+      return { matchedAll: false, entries: [] }
+    }
+    entries.push({
+      rootDomain: matchedRoot,
+      subdomain: clean === matchedRoot ? '@' : clean.slice(0, -(matchedRoot.length + 1)),
+    })
+  }
+  return { matchedAll: true, entries }
+}
+
 const ProxyFormSchema = z
   .object({
     name: z.string().trim().min(1, '请输入站点名称').max(100),
-    domains: z.string(),
+    domainInputMode: z.enum(['root', 'manual']),
+    domainEntries: z.array(z.object({ subdomain: z.string(), rootDomain: z.string() })),
+    manualDomains: z.string(),
     listenPort: z.number().int().min(1).max(65535).nullable(),
     httpPort: z.number().int().min(1).max(65535).nullable(),
     upstreams: z.string(),
@@ -114,22 +176,20 @@ const ProxyFormSchema = z
     enabled: z.boolean(),
   })
   .superRefine((v, ctx) => {
-    const domainLines = v.domains
-      .split('\n')
-      .map((d) => d.trim())
-      .filter(Boolean)
-    if (domainLines.length === 0) {
+    const domains = assembleProxyDomains(v)
+    const errPath = v.domainInputMode === 'root' ? ['domainEntries'] : ['manualDomains']
+    if (domains.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['domains'],
-        message: '请至少填写一个访问域名',
+        path: errPath,
+        message: '请至少配置一个访问域名',
       })
     } else {
-      for (const line of domainLines) {
+      for (const line of domains) {
         if (!DomainLine.safeParse(line).success) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            path: ['domains'],
+            path: errPath,
             message: `无效域名: ${line}`,
           })
           break
@@ -202,19 +262,33 @@ const ProxyFormSchema = z
 function ProxyFormModal(props: {
   editing: ProxyHostDTO | null
   activeCerts: Array<{ id: string; name: string; domains: string[] }>
+  managedDomains: ManagedDomainDTO[]
   defaultHttpsPort: number
   defaultHttpPort: number
   onClose: () => void
-  onToast: (msg: string, kind?: 'success' | 'error') => void
+  onToast: (msg: string, kind?: 'success' | 'error' | 'warning' | 'info') => void
 }) {
   const createHost = useCreateProxyHost()
   const updateHost = useUpdateProxyHost()
   const isEdit = props.editing !== null
 
+  const firstRoot = props.managedDomains[0]?.domain ?? ''
+  const splitRes = props.editing
+    ? splitExistingDomainsToEntries(props.editing.domains, props.managedDomains)
+    : { matchedAll: props.managedDomains.length > 0, entries: [{ subdomain: '', rootDomain: firstRoot }] }
+
+  const initialMode: 'root' | 'manual' =
+    props.managedDomains.length > 0 && splitRes.matchedAll ? 'root' : 'manual'
+
   const form = useForm({
     defaultValues: {
       name: props.editing?.name ?? '',
-      domains: props.editing?.domains.join('\n') ?? '',
+      domainInputMode: initialMode,
+      domainEntries:
+        splitRes.entries.length > 0
+          ? splitRes.entries
+          : [{ subdomain: '', rootDomain: firstRoot }],
+      manualDomains: props.editing?.domains.join('\n') ?? '',
       listenPort: props.editing?.listenPort ?? null,
       httpPort: props.editing?.httpPort ?? null,
       upstreams: props.editing?.upstreams.join('\n') ?? '',
@@ -238,12 +312,10 @@ function ProxyFormModal(props: {
       onSubmit: ProxyFormSchema,
     },
     onSubmit: async ({ value }) => {
+      const domains = assembleProxyDomains(value)
       const payload = {
         name: value.name.trim(),
-        domains: value.domains
-          .split('\n')
-          .map((d) => d.trim().toLowerCase())
-          .filter(Boolean),
+        domains,
         listenPort: value.listenPort,
         httpPort: value.httpPort,
         upstreams: value.upstreams
@@ -283,6 +355,9 @@ function ProxyFormModal(props: {
             props.onToast(`已保存，但 Caddy 同步失败: ${res.caddySync.error}`, 'error')
           } else {
             props.onToast('站点已更新并同步到 Caddy')
+            if (res.caddySync.warnings.length > 0) {
+              props.onToast(res.caddySync.warnings[0], 'warning')
+            }
           }
         } else {
           const res = await createHost.mutateAsync(payload)
@@ -290,6 +365,9 @@ function ProxyFormModal(props: {
             props.onToast(`已创建，但 Caddy 同步失败: ${res.caddySync.error}`, 'error')
           } else {
             props.onToast('站点已创建并同步到 Caddy')
+            if (res.caddySync.warnings.length > 0) {
+              props.onToast(res.caddySync.warnings[0], 'warning')
+            }
           }
         }
         props.onClose()
@@ -383,29 +461,175 @@ function ProxyFormModal(props: {
           </form.Field>
         </div>
 
-        <form.Field name="domains">
-          {(field) => {
-            const err = field.state.meta.isTouched
-              ? extractFieldError(field.state.meta.errors)
-              : null
-            return (
-              <Field
-                label="访问域名"
-                required
-                hint="每行一个；需与已签发证书的域名匹配（支持泛域名解析）"
-                error={err}
-              >
-                <textarea
-                  className={`${fieldTextareaClass(Boolean(err))} min-h-16 font-mono`}
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  placeholder="home.example.com"
-                />
-              </Field>
-            )
-          }}
-        </form.Field>
+        {/* Access Domains: Subdomain + Root Domain selector */}
+        <div className="space-y-2.5 rounded-box border border-base-300 bg-base-200/40 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-base-content/80">
+              访问域名 <span className="text-error">*</span>
+            </span>
+            {props.managedDomains.length > 0 ? (
+              <form.Subscribe selector={(s) => s.values.domainInputMode}>
+                {(mode) => (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      form.setFieldValue('domainInputMode', mode === 'root' ? 'manual' : 'root')
+                    }
+                    className="link link-primary text-xs no-underline hover:underline"
+                  >
+                    {mode === 'root' ? '改为手动输入完整域名' : '切换为子域名 + 根域名选择'}
+                  </button>
+                )}
+              </form.Subscribe>
+            ) : null}
+          </div>
+
+          <form.Subscribe
+            selector={(s) => ({
+              domainInputMode: s.values.domainInputMode,
+              domainEntries: s.values.domainEntries,
+              manualDomains: s.values.manualDomains,
+              enableHttps: s.values.enableHttps,
+              certificateId: s.values.certificateId,
+              listenPort: s.values.listenPort,
+            })}
+          >
+            {(st) => {
+              const assembled = assembleProxyDomains(st)
+              const matchedCert =
+                st.enableHttps && assembled.length > 0
+                  ? st.certificateId
+                    ? props.activeCerts.find((c) => c.id === st.certificateId)
+                    : props.activeCerts.find((cert) =>
+                        assembled.every((d) =>
+                          cert.domains.some((p) => domainMatchesPattern(d, p)),
+                        ),
+                      )
+                  : null
+              const effectivePort = st.listenPort ?? props.defaultHttpsPort
+              const portSuffix =
+                st.enableHttps && effectivePort !== 443 ? `:${effectivePort}` : ''
+
+              return (
+                <>
+                  {st.domainInputMode === 'root' && props.managedDomains.length > 0 ? (
+                    <form.Field name="domainEntries" mode="array">
+                      {(arrayField) => {
+                        const err = arrayField.state.meta.isTouched
+                          ? extractFieldError(arrayField.state.meta.errors)
+                          : null
+                        return (
+                          <div className="space-y-2">
+                            {arrayField.state.value.map((_, idx) => (
+                              <div key={idx} className="flex items-center gap-2">
+                                <div className="join flex-1">
+                                  <form.Field name={`domainEntries[${idx}].subdomain`}>
+                                    {(field) => (
+                                      <input
+                                        className="input input-sm join-item w-32 font-mono sm:w-40"
+                                        value={field.state.value}
+                                        onBlur={field.handleBlur}
+                                        onChange={(e) => field.handleChange(e.target.value)}
+                                        placeholder="nas / ha / @"
+                                      />
+                                    )}
+                                  </form.Field>
+                                  <span className="btn btn-sm btn-disabled join-item px-2 font-mono text-base-content/60">
+                                    .
+                                  </span>
+                                  <form.Field name={`domainEntries[${idx}].rootDomain`}>
+                                    {(field) => (
+                                      <select
+                                        className="select select-sm join-item flex-1 font-mono"
+                                        value={field.state.value}
+                                        onChange={(e) => field.handleChange(e.target.value)}
+                                      >
+                                        {props.managedDomains.map((d) => (
+                                          <option key={d.id} value={d.domain}>
+                                            {d.domain}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                  </form.Field>
+                                </div>
+                                {arrayField.state.value.length > 1 ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => arrayField.removeValue(idx)}
+                                    className="btn btn-ghost btn-sm btn-square text-base-content/50 hover:text-error"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                ) : null}
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                arrayField.pushValue({ subdomain: '', rootDomain: firstRoot })
+                              }
+                              className="btn btn-ghost btn-xs gap-1 text-primary"
+                            >
+                              <Plus size={13} /> 添加绑定域名
+                            </button>
+                            {err ? <p className="text-xs text-error">{err}</p> : null}
+                          </div>
+                        )
+                      }}
+                    </form.Field>
+                  ) : (
+                    <form.Field name="manualDomains">
+                      {(field) => {
+                        const err = field.state.meta.isTouched
+                          ? extractFieldError(field.state.meta.errors)
+                          : null
+                        return (
+                          <Field
+                            label="完整域名列表"
+                            hint="每行一个；如 home.example.com"
+                            error={err}
+                          >
+                            <textarea
+                              className={`${fieldTextareaClass(Boolean(err))} min-h-16 font-mono`}
+                              value={field.state.value}
+                              onBlur={field.handleBlur}
+                              onChange={(e) => field.handleChange(e.target.value)}
+                              placeholder="home.example.com"
+                            />
+                          </Field>
+                        )
+                      }}
+                    </form.Field>
+                  )}
+
+                  {assembled.length > 0 ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {assembled.map((d) => (
+                          <span key={d} className="badge badge-info badge-soft badge-xs font-mono">
+                            {st.enableHttps ? 'https' : 'http'}://{d}
+                            {portSuffix}
+                          </span>
+                        ))}
+                      </div>
+                      {st.enableHttps ? (
+                        matchedCert ? (
+                          <span className="flex items-center gap-1 text-success">
+                            <CheckCircle2 size={13} />
+                            匹配证书：{matchedCert.name}
+                          </span>
+                        ) : (
+                          <span className="text-warning">⚠ 暂未匹配有效证书</span>
+                        )
+                      ) : null}
+                    </div>
+                  ) : null}
+                </>
+              )
+            }}
+          </form.Subscribe>
+        </div>
 
         <form.Field name="upstreams">
           {(field) => {
@@ -757,6 +981,7 @@ function ProxiesPage() {
   const { show, element } = useToast()
   const { data: hostsData, isLoading } = useProxyHosts()
   const { data: certsData } = useCertificates()
+  const { data: domainsData } = useDomains()
   const { data: settingsData } = useSettings()
   const [modalState, setModalState] = useState<{ open: boolean; editing: ProxyHostDTO | null }>({
     open: false,
@@ -770,14 +995,26 @@ function ProxiesPage() {
   const updateHost = useUpdateProxyHost()
   const { data: previewData } = useCaddyPreview()
 
+  const handleReloadCaddy = async () => {
+    try {
+      const res = await caddyReload.mutateAsync()
+      const routes = res.build?.activeRoutesCount ?? 0
+      const certCount = res.build?.loadedCertsCount ?? 0
+      show(`Caddy 已重载（${routes} 条路由，${certCount} 本证书）`)
+      if (res.build?.warnings?.length) {
+        show(res.build.warnings[0], 'warning')
+      }
+    } catch (err) {
+      show(err instanceof Error ? `Caddy 重载失败：${err.message}` : 'Caddy 重载失败', 'error')
+    }
+  }
+
   const hosts = hostsData?.items ?? []
   const certs = certsData?.items ?? []
+  const managedDomains = domainsData?.items ?? []
   const settings = settingsData?.settings
 
-  const activeCerts = useMemo(
-    () => certs.filter((c) => c.status === 'active' || c.status === 'expiring'),
-    [certs],
-  )
+  const activeCerts = certs.filter((c) => c.status === 'active' || c.status === 'expiring')
 
   return (
     <div className="space-y-5">
@@ -786,8 +1023,7 @@ function ProxiesPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">反向代理</h1>
           <p className="mt-1 text-xs text-base-content/60">
-            通过 Caddy 将域名流量转发到内网服务，支持自定义 HTTPS 端口、强制跳转、Basic Auth 与 IP
-            黑白名单
+            选择已纳管的根域名并填写子域名前缀即可快速创建站点，自动匹配泛域名证书并同步 Caddy
             {settings
               ? ` · 默认 HTTP:${settings.defaultHttpPort} / HTTPS:${settings.defaultHttpsPort}`
               : ''}
@@ -804,12 +1040,12 @@ function ProxiesPage() {
           </button>
           <button
             type="button"
-            onClick={() => caddyReload.mutate()}
+            onClick={() => void handleReloadCaddy()}
             disabled={caddyReload.isPending}
             className="btn btn-outline btn-sm gap-1.5"
           >
             <RefreshCw size={14} className={caddyReload.isPending ? 'animate-spin' : ''} />
-            重载 Caddy
+            {caddyReload.isPending ? '重载中…' : '重载 Caddy'}
           </button>
           <button
             type="button"
@@ -873,7 +1109,9 @@ function ProxiesPage() {
                         ) : null}
                       </>
                     ) : (
-                      <div className="font-mono">HTTP :{host.listenPort ?? host.effectiveHttpPort}</div>
+                      <div className="font-mono">
+                        HTTP :{host.listenPort ?? host.effectiveHttpPort}
+                      </div>
                     )}
                   </td>
                   <td className="max-w-52">
@@ -976,6 +1214,7 @@ function ProxiesPage() {
           key={modalState.editing?.id ?? 'new'}
           editing={modalState.editing}
           activeCerts={activeCerts}
+          managedDomains={managedDomains}
           defaultHttpsPort={settings?.defaultHttpsPort ?? 443}
           defaultHttpPort={settings?.defaultHttpPort ?? 80}
           onClose={() => setModalState({ open: false, editing: null })}
@@ -991,7 +1230,7 @@ function ProxiesPage() {
         footer={
           <button
             type="button"
-            onClick={() => caddyReload.mutate()}
+            onClick={() => void handleReloadCaddy()}
             disabled={caddyReload.isPending}
             className="btn btn-primary btn-sm"
           >

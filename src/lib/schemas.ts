@@ -57,6 +57,59 @@ export interface DnsProviderDTO {
   maskedCredentials: Record<string, string>
   ddnsCount: number
   certCount: number
+  domainCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+// ===== Managed Root Domains =====
+export const CreateManagedDomainSchema = z.object({
+  domain: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, '请输入有效根域名，例如 example.com'),
+  providerId: z.string().min(1, '请选择关联的 DNS 服务商凭据'),
+  remark: z.string().trim().max(120).optional().default(''),
+})
+
+export const UpdateManagedDomainSchema = z.object({
+  providerId: z.string().min(1).optional(),
+  remark: z.string().trim().max(120).optional(),
+})
+
+export interface ManagedDomainDTO {
+  id: string
+  domain: string
+  providerId: string
+  providerName: string
+  providerType: DnsProviderType
+  remark: string
+  ddnsRules: Array<{
+    id: string
+    name: string
+    subdomain: string
+    fqdn: string
+    recordType: 'A' | 'AAAA'
+    lastIp: string | null
+    lastStatus: 'idle' | 'ok' | 'error'
+    enabled: boolean
+  }>
+  certificates: Array<{
+    id: string
+    name: string
+    domains: string[]
+    status: 'pending' | 'issuing' | 'active' | 'expiring' | 'error'
+    daysRemaining: number | null
+  }>
+  proxyHosts: Array<{
+    id: string
+    name: string
+    domains: string[]
+    effectiveHttpsPort: number
+    enableHttps: boolean
+    enabled: boolean
+  }>
   createdAt: string
   updatedAt: string
 }
@@ -387,6 +440,21 @@ export interface AuditLogDTO {
   targetId: string | null
   detail: string
   createdAt: string
+}
+
+export interface UpdateCheckDTO {
+  currentVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  repo: string
+  releaseUrl: string | null
+  releaseNotes: string
+  publishedAt: string | null
+  assetName: string | null
+  assetUrl: string | null
+  canSelfUpdate: boolean
+  checkedAt: string
+  error: string | null
 }
 
 export interface DashboardOverviewDTO {

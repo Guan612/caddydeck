@@ -11,6 +11,7 @@ import {
   ddnsRules,
   dnsProviders,
   getDb,
+  managedDomains,
   newId,
   nowIso,
   recordAuditLog,
@@ -23,10 +24,11 @@ providerRoutes.use('*', requireAuth)
 
 providerRoutes.get('/', async (c) => {
   const db = getDb()
-  const [rows, rules, certs] = await Promise.all([
+  const [rows, rules, certs, domains] = await Promise.all([
     db.select().from(dnsProviders).orderBy(desc(dnsProviders.createdAt)),
     db.select({ providerId: ddnsRules.providerId }).from(ddnsRules),
     db.select({ providerId: certificates.providerId }).from(certificates),
+    db.select({ providerId: managedDomains.providerId }).from(managedDomains),
   ])
 
   const ddnsCounts = new Map<string, number>()
@@ -39,6 +41,10 @@ providerRoutes.get('/', async (c) => {
       certCounts.set(cert.providerId, (certCounts.get(cert.providerId) ?? 0) + 1)
     }
   }
+  const domainCounts = new Map<string, number>()
+  for (const d of domains) {
+    domainCounts.set(d.providerId, (domainCounts.get(d.providerId) ?? 0) + 1)
+  }
 
   const list: DnsProviderDTO[] = rows.map((row) => {
     const rawCreds = decryptJson<Record<string, string>>(row.credentialsEncrypted)
@@ -49,6 +55,7 @@ providerRoutes.get('/', async (c) => {
       maskedCredentials: maskProviderCredentials(row.type, rawCreds),
       ddnsCount: ddnsCounts.get(row.id) ?? 0,
       certCount: certCounts.get(row.id) ?? 0,
+      domainCount: domainCounts.get(row.id) ?? 0,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     }
@@ -96,6 +103,7 @@ providerRoutes.post('/', async (c) => {
     ),
     ddnsCount: 0,
     certCount: 0,
+    domainCount: 0,
     createdAt: now,
     updatedAt: now,
   }
@@ -177,6 +185,7 @@ providerRoutes.delete('/:id', async (c) => {
     return c.json({ error: '该凭据仍被 DDNS 规则引用，请先解绑或删除相关 DDNS 规则' }, 409)
   }
 
+  await db.delete(managedDomains).where(eq(managedDomains.providerId, id))
   await db.delete(dnsProviders).where(eq(dnsProviders.id, id))
 
   const user = c.get('user')

@@ -15,6 +15,7 @@ import { Route as SetupRouteImport } from './routes/setup'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppCertificatesRouteImport } from './routes/_app/certificates'
 import { Route as AppDdnsRouteImport } from './routes/_app/ddns'
+import { Route as AppDomainsRouteImport } from './routes/_app/domains'
 import { Route as AppProvidersRouteImport } from './routes/_app/providers'
 import { Route as AppProxiesRouteImport } from './routes/_app/proxies'
 import { Route as AppSettingsRouteImport } from './routes/_app/settings'
@@ -49,6 +50,11 @@ const AppDdnsRoute = AppDdnsRouteImport.update({
   path: '/ddns',
   getParentRoute: () => AppRoute,
 } as any)
+const AppDomainsRoute = AppDomainsRouteImport.update({
+  id: '/domains',
+  path: '/domains',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppProvidersRoute = AppProvidersRouteImport.update({
   id: '/providers',
   path: '/providers',
@@ -76,6 +82,7 @@ export interface FileRoutesByFullPath {
   '/setup': typeof SetupRoute
   '/certificates': typeof AppCertificatesRoute
   '/ddns': typeof AppDdnsRoute
+  '/domains': typeof AppDomainsRoute
   '/providers': typeof AppProvidersRoute
   '/proxies': typeof AppProxiesRoute
   '/settings': typeof AppSettingsRoute
@@ -86,6 +93,7 @@ export interface FileRoutesByTo {
   '/setup': typeof SetupRoute
   '/certificates': typeof AppCertificatesRoute
   '/ddns': typeof AppDdnsRoute
+  '/domains': typeof AppDomainsRoute
   '/providers': typeof AppProvidersRoute
   '/proxies': typeof AppProxiesRoute
   '/settings': typeof AppSettingsRoute
@@ -99,6 +107,7 @@ export interface FileRoutesById {
   '/setup': typeof SetupRoute
   '/_app/certificates': typeof AppCertificatesRoute
   '/_app/ddns': typeof AppDdnsRoute
+  '/_app/domains': typeof AppDomainsRoute
   '/_app/providers': typeof AppProvidersRoute
   '/_app/proxies': typeof AppProxiesRoute
   '/_app/settings': typeof AppSettingsRoute
@@ -113,6 +122,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/certificates'
     | '/ddns'
+    | '/domains'
     | '/providers'
     | '/proxies'
     | '/settings'
@@ -123,6 +133,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/certificates'
     | '/ddns'
+    | '/domains'
     | '/providers'
     | '/proxies'
     | '/settings'
@@ -135,6 +146,7 @@ export interface FileRouteTypes {
     | '/setup'
     | '/_app/certificates'
     | '/_app/ddns'
+    | '/_app/domains'
     | '/_app/providers'
     | '/_app/proxies'
     | '/_app/settings'
@@ -193,6 +205,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDdnsRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/domains': {
+      id: '/_app/domains'
+      path: '/domains'
+      fullPath: '/domains'
+      preLoaderRoute: typeof AppDomainsRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/providers': {
       id: '/_app/providers'
       path: '/providers'
@@ -227,6 +246,7 @@ declare module '@tanstack/react-router' {
 interface AppRouteChildren {
   AppCertificatesRoute: typeof AppCertificatesRoute
   AppDdnsRoute: typeof AppDdnsRoute
+  AppDomainsRoute: typeof AppDomainsRoute
   AppProvidersRoute: typeof AppProvidersRoute
   AppProxiesRoute: typeof AppProxiesRoute
   AppSettingsRoute: typeof AppSettingsRoute
@@ -236,6 +256,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppCertificatesRoute: AppCertificatesRoute,
   AppDdnsRoute: AppDdnsRoute,
+  AppDomainsRoute: AppDomainsRoute,
   AppProvidersRoute: AppProvidersRoute,
   AppProxiesRoute: AppProxiesRoute,
   AppSettingsRoute: AppSettingsRoute,

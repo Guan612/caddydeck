@@ -67,7 +67,7 @@ function LoginPage() {
               <ServerCog size={24} />
             </div>
             <div>
-              <h1 className="text-lg font-bold">DDNS Proxy Dashboard</h1>
+              <h1 className="text-lg font-bold">CaddyDeck</h1>
               <p className="mt-1 text-xs text-base-content/60">请输入管理员账号登录控制面板</p>
             </div>
           </div>

@@ -87,8 +87,13 @@ export function startSeaServer(
     return resp ?? c.text('Asset not found', 404)
   })
 
+  rootApp.get('/favicon.svg', (c) => {
+    const resp = serveEmbeddedAsset('/favicon.svg')
+    return resp ?? c.body(null, 204)
+  })
+
   rootApp.get('/favicon.ico', (c) => {
-    const resp = serveEmbeddedAsset('/favicon.ico')
+    const resp = serveEmbeddedAsset('/favicon.ico') ?? serveEmbeddedAsset('/favicon.svg')
     return resp ?? c.body(null, 204)
   })
 

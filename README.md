@@ -133,6 +133,9 @@ pnpm dev
 # 类型检查
 pnpm typecheck
 
+# 修改 src/server/db/schema.ts 后自动生成 Drizzle 迁移并内联打包
+pnpm db:generate
+
 # 运行单元测试与端到端集成测试
 pnpm test
 

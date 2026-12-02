@@ -9,6 +9,8 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY tsconfig.json vite.config.ts vitest.config.ts drizzle.config.ts ./
+COPY drizzle ./drizzle
+COPY public ./public
 COPY scripts ./scripts
 COPY src ./src
 

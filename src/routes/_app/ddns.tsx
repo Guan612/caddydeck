@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
@@ -20,13 +20,14 @@ import {
   useDdnsLogs,
   useDdnsRules,
   useDeleteDdnsRule,
+  useDomains,
   useNetworkInterfaces,
   useProviders,
   useSyncDdnsRule,
   useUpdateDdnsRule,
 } from '@/hooks/api'
-import { formatRelativeTime } from '@/lib/format'
-import type { DdnsRuleDTO, DnsProviderDTO } from '@/lib/schemas'
+import { formatFqdn, formatRelativeTime } from '@/lib/format'
+import type { DdnsRuleDTO, DnsProviderDTO, ManagedDomainDTO } from '@/lib/schemas'
 
 export const Route = createFileRoute('/_app/ddns')({
   component: DdnsPage,
@@ -40,7 +41,7 @@ const DdnsFormSchema = z
       .string()
       .trim()
       .toLowerCase()
-      .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, '请输入有效主域名，例如 example.com'),
+      .regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, '请输入有效根域名，例如 example.com'),
     subdomain: z
       .string()
       .trim()
@@ -70,17 +71,31 @@ const DdnsFormSchema = z
 function DdnsFormModal(props: {
   editing: DdnsRuleDTO | null
   providers: DnsProviderDTO[]
+  managedDomains: ManagedDomainDTO[]
   onClose: () => void
   onToast: (msg: string, kind?: 'success' | 'error') => void
 }) {
   const createRule = useCreateDdnsRule()
   const updateRule = useUpdateDdnsRule()
 
+  const defaultRoot =
+    props.editing?.domain ?? props.managedDomains[0]?.domain ?? ''
+  const defaultProviderId =
+    props.editing?.providerId ??
+    props.managedDomains[0]?.providerId ??
+    props.providers[0]?.id ??
+    ''
+  const hasManagedMatch =
+    props.managedDomains.length > 0 &&
+    (!props.editing || props.managedDomains.some((d) => d.domain === props.editing?.domain))
+
+  const [manualDomainMode, setManualDomainMode] = useState(!hasManagedMatch)
+
   const form = useForm({
     defaultValues: {
       name: props.editing?.name ?? '',
-      providerId: props.editing?.providerId ?? props.providers[0]?.id ?? '',
-      domain: props.editing?.domain ?? '',
+      providerId: defaultProviderId,
+      domain: defaultRoot,
       subdomain: props.editing?.subdomain ?? '@',
       recordType: (props.editing?.recordType ?? 'A') as 'A' | 'AAAA',
       ipSource: (props.editing?.ipSource ?? 'public_api') as 'public_api' | 'interface',
@@ -121,6 +136,14 @@ function DdnsFormModal(props: {
       }
     },
   })
+
+  const handleSelectRootDomain = (nextRoot: string) => {
+    form.setFieldValue('domain', nextRoot)
+    const found = props.managedDomains.find((d) => d.domain === nextRoot)
+    if (found) {
+      form.setFieldValue('providerId', found.providerId)
+    }
+  }
 
   return (
     <Modal
@@ -176,69 +199,6 @@ function DdnsFormModal(props: {
               )
             }}
           </form.Field>
-          <form.Field name="providerId">
-            {(field) => {
-              const err = field.state.meta.isTouched
-                ? extractFieldError(field.state.meta.errors)
-                : null
-              return (
-                <Field label="DNS 服务商" required error={err}>
-                  <select
-                    className={fieldSelectClass(Boolean(err))}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                  >
-                    <option value="">请选择</option>
-                    {props.providers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.type})
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )
-            }}
-          </form.Field>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <form.Field name="domain">
-            {(field) => {
-              const err = field.state.meta.isTouched
-                ? extractFieldError(field.state.meta.errors)
-                : null
-              return (
-                <Field label="主域名" required hint="托管的根域名" error={err}>
-                  <input
-                    className={fieldInputClass(Boolean(err))}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="example.com"
-                  />
-                </Field>
-              )
-            }}
-          </form.Field>
-          <form.Field name="subdomain">
-            {(field) => {
-              const err = field.state.meta.isTouched
-                ? extractFieldError(field.state.meta.errors)
-                : null
-              return (
-                <Field label="子域名" hint="@ 表示根域名" error={err}>
-                  <input
-                    className={fieldInputClass(Boolean(err))}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="@ / www / home"
-                  />
-                </Field>
-              )
-            }}
-          </form.Field>
           <form.Field name="recordType">
             {(field) => (
               <Field label="记录类型" required>
@@ -253,6 +213,170 @@ function DdnsFormModal(props: {
               </Field>
             )}
           </form.Field>
+        </div>
+
+        {/* Root Domain -> Subdomain Selector */}
+        <div className="space-y-2.5 rounded-box border border-base-300 bg-base-200/40 p-3.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-base-content/75">
+              解析域名（子域名 → 根域名）
+            </span>
+            {props.managedDomains.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setManualDomainMode((m) => !m)}
+                className="link link-primary text-xs no-underline hover:underline"
+              >
+                {manualDomainMode ? '切换回选择已有根域名' : '手动输入其他主域名'}
+              </button>
+            ) : null}
+          </div>
+
+          {!manualDomainMode && props.managedDomains.length > 0 ? (
+            <>
+              <div className="join w-full">
+                <form.Field name="subdomain">
+                  {(field) => (
+                    <input
+                      className="input input-sm join-item w-32 font-mono sm:w-36"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="@ / home / *"
+                    />
+                  )}
+                </form.Field>
+                <span className="btn btn-sm btn-disabled join-item px-2 font-mono text-base-content/60">
+                  .
+                </span>
+                <form.Field name="domain">
+                  {(field) => (
+                    <select
+                      className="select select-sm join-item flex-1 font-mono"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => handleSelectRootDomain(e.target.value)}
+                    >
+                      <option value="">选择根域名</option>
+                      {props.managedDomains.map((d) => (
+                        <option key={d.id} value={d.domain}>
+                          {d.domain} ({d.providerName})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </form.Field>
+              </div>
+              <form.Field name="subdomain">
+                {(field) => {
+                  const err = field.state.meta.isTouched
+                    ? extractFieldError(field.state.meta.errors)
+                    : null
+                  return err ? <p className="text-xs text-error">{err}</p> : null
+                }}
+              </form.Field>
+              <form.Field name="domain">
+                {(field) => {
+                  const err = field.state.meta.isTouched
+                    ? extractFieldError(field.state.meta.errors)
+                    : null
+                  return err ? <p className="text-xs text-error">{err}</p> : null
+                }}
+              </form.Field>
+            </>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <form.Field name="subdomain">
+                {(field) => {
+                  const err = field.state.meta.isTouched
+                    ? extractFieldError(field.state.meta.errors)
+                    : null
+                  return (
+                    <Field label="子域名" hint="@ 表示根域名" error={err}>
+                      <input
+                        className={`${fieldInputClass(Boolean(err))} font-mono`}
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="@ / home / *"
+                      />
+                    </Field>
+                  )
+                }}
+              </form.Field>
+              <form.Field name="domain">
+                {(field) => {
+                  const err = field.state.meta.isTouched
+                    ? extractFieldError(field.state.meta.errors)
+                    : null
+                  return (
+                    <Field label="根域名" required hint="保存后自动纳管" error={err}>
+                      <input
+                        className={`${fieldInputClass(Boolean(err))} font-mono`}
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="example.com"
+                      />
+                    </Field>
+                  )
+                }}
+              </form.Field>
+              <form.Field name="providerId">
+                {(field) => {
+                  const err = field.state.meta.isTouched
+                    ? extractFieldError(field.state.meta.errors)
+                    : null
+                  return (
+                    <Field label="DNS 服务商" required error={err}>
+                      <select
+                        className={fieldSelectClass(Boolean(err))}
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                      >
+                        <option value="">请选择</option>
+                        {props.providers.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.type})
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )
+                }}
+              </form.Field>
+            </div>
+          )}
+
+          <form.Subscribe
+            selector={(s) => ({
+              domain: s.values.domain,
+              subdomain: s.values.subdomain,
+              recordType: s.values.recordType,
+              providerId: s.values.providerId,
+            })}
+          >
+            {({ domain, subdomain, recordType, providerId }) => {
+              const provider = props.providers.find((p) => p.id === providerId)
+              if (!domain) return null
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span>
+                    解析目标：
+                    <span className="badge badge-info badge-soft badge-xs ml-1 font-mono">
+                      {formatFqdn(domain, subdomain || '@')} ({recordType})
+                    </span>
+                  </span>
+                  {provider ? (
+                    <span className="text-base-content/55">
+                      凭据：{provider.name} ({provider.type})
+                    </span>
+                  ) : null}
+                </div>
+              )
+            }}
+          </form.Subscribe>
         </div>
 
         <form.Subscribe selector={(s) => s.values.ipSource}>
@@ -403,6 +527,7 @@ function DdnsPage() {
   const qc = useQueryClient()
   const { data: rulesData, isLoading } = useDdnsRules()
   const { data: providersData } = useProviders()
+  const { data: domainsData } = useDomains()
   const [modalState, setModalState] = useState<{ open: boolean; editing: DdnsRuleDTO | null }>({
     open: false,
     editing: null,
@@ -414,12 +539,15 @@ function DdnsPage() {
 
   const rules = rulesData?.items ?? []
   const providers = providersData?.items ?? []
+  const managedDomains = domainsData?.items ?? []
   const deleteRule = useDeleteDdnsRule()
   const syncRule = useSyncDdnsRule()
+  const [syncingRuleId, setSyncingRuleId] = useState<string | null>(null)
 
-  const providerMap = useMemo(() => new Map(providers.map((p) => [p.id, p])), [providers])
+  const providerMap = new Map(providers.map((p) => [p.id, p]))
 
   const handleSync = async (rule: DdnsRuleDTO) => {
+    setSyncingRuleId(rule.id)
     try {
       const res = await syncRule.mutateAsync(rule.id)
       if (res.result.status === 'error') {
@@ -429,6 +557,8 @@ function DdnsPage() {
       }
     } catch (err) {
       show(err instanceof Error ? err.message : '同步失败', 'error')
+    } finally {
+      setSyncingRuleId(null)
     }
   }
 
@@ -446,7 +576,7 @@ function DdnsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">DDNS 动态解析</h1>
           <p className="mt-1 text-xs text-base-content/60">
-            自动将本机公网 IPv4/IPv6 或指定网卡地址同步到 Cloudflare / 阿里云 / 腾讯云 DNSPod
+            选择已纳管的根域名与子域名前缀，自动将公网 IPv4/IPv6 或本机网卡地址同步到 DNS 服务商
           </p>
         </div>
         <button
@@ -536,12 +666,16 @@ function DdnsPage() {
                       <div className="flex justify-end gap-1">
                         <button
                           type="button"
-                          onClick={() => handleSync(rule)}
-                          disabled={syncRule.isPending}
+                          onClick={() => void handleSync(rule)}
+                          disabled={syncingRuleId !== null}
                           title="立即同步"
                           className="btn btn-ghost btn-xs btn-square text-success"
                         >
-                          <Play size={14} />
+                          {syncingRuleId === rule.id ? (
+                            <span className="loading loading-spinner loading-xs" />
+                          ) : (
+                            <Play size={14} />
+                          )}
                         </button>
                         <button
                           type="button"
@@ -581,6 +715,7 @@ function DdnsPage() {
           key={modalState.editing?.id ?? 'new'}
           editing={modalState.editing}
           providers={providers}
+          managedDomains={managedDomains}
           onClose={() => setModalState({ open: false, editing: null })}
           onToast={show}
         />

@@ -6,6 +6,7 @@ import {
   Database,
   Globe,
   KeyRound,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -14,11 +15,13 @@ import {
   Server,
   ShieldCheck,
 } from 'lucide-react'
-import { useCaddyReload, useLogout, useOverview } from '@/hooks/api'
+import { toast } from '@/components/ui'
+import { useCaddyReload, useLogout, useOverview, useUpdateCheck } from '@/hooks/api'
 import { formatRelativeTime } from '@/lib/format'
 
 const NAV_ITEMS = [
   { to: '/', label: '总览', icon: LayoutDashboard },
+  { to: '/domains', label: '域名管理', icon: Layers },
   { to: '/proxies', label: '反向代理', icon: ArrowLeftRight },
   { to: '/ddns', label: 'DDNS 动态解析', icon: Globe },
   { to: '/certificates', label: 'SSL 证书', icon: ShieldCheck },
@@ -35,6 +38,7 @@ const THEMES = [
 
 export function AppShell() {
   const { data: overview } = useOverview()
+  const { data: updateInfo } = useUpdateCheck()
   const logout = useLogout()
   const caddyReload = useCaddyReload()
   const [theme, setTheme] = useState<string>('night')
@@ -51,6 +55,22 @@ export function AppShell() {
       localStorage.setItem('dpd-theme', next)
     } catch {
       // ignore storage errors
+    }
+    const label = THEMES.find((t) => t.id === next)?.label ?? next
+    toast.success(`已切换主题：${label}`)
+  }
+
+  const handleSyncCaddy = async () => {
+    try {
+      const res = await caddyReload.mutateAsync()
+      const routes = res.build?.activeRoutesCount ?? 0
+      const certs = res.build?.loadedCertsCount ?? 0
+      toast.success(`Caddy 配置同步成功（${routes} 条路由，${certs} 本证书）`)
+      if (res.build?.warnings?.length) {
+        toast.warning(res.build.warnings[0])
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? `Caddy 同步失败：${err.message}` : 'Caddy 同步失败')
     }
   }
 
@@ -125,12 +145,12 @@ export function AppShell() {
 
             <button
               type="button"
-              onClick={() => caddyReload.mutate()}
+              onClick={() => void handleSyncCaddy()}
               disabled={caddyReload.isPending}
               className="btn btn-outline btn-sm gap-1.5"
             >
               <RefreshCw size={13} className={caddyReload.isPending ? 'animate-spin' : ''} />
-              同步 Caddy
+              {caddyReload.isPending ? '同步中…' : '同步 Caddy'}
             </button>
           </div>
         </header>
@@ -149,8 +169,8 @@ export function AppShell() {
               <Server size={19} />
             </div>
             <div>
-              <div className="text-sm font-bold tracking-tight">DDNS Proxy</div>
-              <div className="text-xs text-base-content/55">Linux 控制面板</div>
+              <div className="text-sm font-bold tracking-tight">CaddyDeck</div>
+              <div className="text-xs text-base-content/55">Linux 反代与 DDNS</div>
             </div>
           </div>
 
@@ -169,7 +189,21 @@ export function AppShell() {
             ))}
           </ul>
 
-          <div className="border-t border-base-300 p-3">
+          <div className="space-y-2 border-t border-base-300 p-3">
+            <div className="flex items-center justify-between px-2 text-xs text-base-content/55">
+              <span className="font-mono">
+                CaddyDeck v{updateInfo?.currentVersion ?? '1.1.0'}
+              </span>
+              {updateInfo?.hasUpdate && updateInfo.latestVersion ? (
+                <Link
+                  to="/settings"
+                  className="badge badge-warning badge-xs font-medium hover:brightness-110"
+                  title="点击前往检查并升级"
+                >
+                  新版本 v{updateInfo.latestVersion}
+                </Link>
+              ) : null}
+            </div>
             <button
               type="button"
               onClick={() => logout.mutate()}

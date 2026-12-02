@@ -35,6 +35,7 @@ export interface DeleteTxtParams {
 export interface DnsProviderAdapter {
   readonly type: DnsProviderType
   testConnection(): Promise<{ ok: boolean; message: string }>
+  listDomains(): Promise<string[]>
   upsertAddressRecord(params: UpsertAddressParams): Promise<UpsertAddressResult>
   createTxtRecord(params: CreateTxtParams): Promise<CreateTxtResult>
   deleteTxtRecord(params: DeleteTxtParams): Promise<void>

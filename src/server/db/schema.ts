@@ -82,6 +82,17 @@ export const dnsProviders = sqliteTable('dns_providers', {
   updatedAt: text('updated_at').notNull(),
 })
 
+export const managedDomains = sqliteTable('managed_domains', {
+  id: text('id').primaryKey(),
+  domain: text('domain').notNull().unique(),
+  providerId: text('provider_id')
+    .notNull()
+    .references(() => dnsProviders.id, { onDelete: 'restrict' }),
+  remark: text('remark').notNull().default(''),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+})
+
 export const ddnsRules = sqliteTable('ddns_rules', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
@@ -222,6 +233,7 @@ export const auditLogs = sqliteTable(
 
 export type UserRecord = typeof user.$inferSelect
 export type DnsProviderRecord = typeof dnsProviders.$inferSelect
+export type ManagedDomainRecord = typeof managedDomains.$inferSelect
 export type DdnsRuleRecord = typeof ddnsRules.$inferSelect
 export type DdnsLogRecord = typeof ddnsLogs.$inferSelect
 export type CertificateRecord = typeof certificates.$inferSelect

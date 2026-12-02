@@ -4,6 +4,7 @@ import { formatFqdn } from '@/lib/format'
 import { CreateDdnsRuleSchema, UpdateDdnsRuleSchema } from '@/lib/schemas'
 import { requireAuth, type AuthEnv } from '@/server/auth/middleware'
 import { ddnsRules, dnsProviders, getDb, newId, nowIso, recordAuditLog } from '@/server/db'
+import { ensureManagedDomainExists } from './domains'
 import { listDdnsLogsForRule, listDdnsRules, syncDdnsRule } from '@/server/services/ddns.service'
 
 export const ddnsRoutes = new Hono<AuthEnv>()
@@ -51,6 +52,8 @@ ddnsRoutes.post('/', async (c) => {
     createdAt: now,
     updatedAt: now,
   })
+
+  await ensureManagedDomainExists(parsed.data.domain, parsed.data.providerId)
 
   const user = c.get('user')
   await recordAuditLog({

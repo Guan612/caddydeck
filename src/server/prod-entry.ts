@@ -39,6 +39,12 @@ async function main() {
     }),
   )
   rootApp.use(
+    '/favicon.svg',
+    serveStatic({
+      root: path.relative(process.cwd(), clientDir) || './dist/client',
+    }),
+  )
+  rootApp.use(
     '/favicon.ico',
     serveStatic({
       root: path.relative(process.cwd(), clientDir) || './dist/client',

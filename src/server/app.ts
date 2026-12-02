@@ -4,10 +4,12 @@ import { authRoutes } from './routes/auth'
 import { certificateRoutes } from './routes/certificates'
 import { dashboardRoutes } from './routes/dashboard'
 import { ddnsRoutes } from './routes/ddns'
+import { domainRoutes } from './routes/domains'
 import { providerRoutes } from './routes/providers'
 import { proxyRoutes } from './routes/proxies'
 import { settingsRoutes } from './routes/settings'
 import { getHttp01ChallengeResponse } from './services/acme.service'
+import { getAppVersion } from './services/update.service'
 
 export function createHonoApp() {
   const app = new Hono()
@@ -25,6 +27,7 @@ export function createHonoApp() {
     return c.json({
       ok: true,
       service: 'ddns-proxy-dashboard',
+      version: getAppVersion(),
       uptimeSec: Math.floor(process.uptime()),
       timestamp: new Date().toISOString(),
     })
@@ -45,6 +48,7 @@ export function createHonoApp() {
 
   app.route('/api/auth', authRoutes)
   app.route('/api/providers', providerRoutes)
+  app.route('/api/domains', domainRoutes)
   app.route('/api/ddns', ddnsRoutes)
   app.route('/api/certificates', certificateRoutes)
   app.route('/api/proxies', proxyRoutes)

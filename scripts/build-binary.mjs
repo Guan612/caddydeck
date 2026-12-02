@@ -12,6 +12,7 @@ const clientDir = path.join(distDir, 'client')
 const serverEntry = path.join(distDir, 'server', 'server.js')
 const releaseDir = path.join(distDir, 'release')
 const cacheDir = path.join(rootDir, '.cache', 'node')
+const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'))
 
 const targetArg = process.argv.find((a) => a.startsWith('--target='))?.split('=')[1] || 'linux-x64'
 const nodeVersion = process.version // e.g. v24.15.0
@@ -129,6 +130,7 @@ async function main() {
       'sqlite3',
     ],
     define: {
+      __APP_VERSION__: JSON.stringify(pkg.version),
       'import.meta.url': '__seaImportMetaUrl',
       'process.env.NODE_ENV': '"production"',
     },

@@ -6,6 +6,7 @@ import {
   createRootRouteWithContext,
   useRouteContext,
 } from '@tanstack/react-router'
+import { Toaster } from 'sonner'
 import appCss from '@/styles/app.css?url'
 
 export interface RouterContext {
@@ -17,9 +18,13 @@ export const Route = createRootRouteWithContext<RouterContext>()({
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'DDNS Proxy Dashboard · Linux 控制面板' },
+      { title: 'CaddyDeck · Linux DDNS & 反代控制面板' },
     ],
-    links: [{ rel: 'stylesheet', href: appCss }],
+    links: [
+      { rel: 'icon', type: 'image/svg+xml', href: '/favicon.svg' },
+      { rel: 'shortcut icon', href: '/favicon.svg' },
+      { rel: 'stylesheet', href: appCss },
+    ],
   }),
   component: RootComponent,
 })
@@ -39,6 +44,7 @@ function RootComponent() {
       <body className="min-h-screen bg-base-200 text-base-content antialiased">
         <QueryClientProvider client={queryClient}>
           <Outlet />
+          <Toaster position="top-right" richColors closeButton duration={3500} />
         </QueryClientProvider>
         <Scripts />
       </body>

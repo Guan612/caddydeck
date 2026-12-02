@@ -9,8 +9,10 @@ import type {
   DdnsRuleDTO,
   DnsProviderDTO,
   GlobalSettings,
+  ManagedDomainDTO,
   NetworkInterfaceDTO,
   ProxyHostDTO,
+  UpdateCheckDTO,
   AuditLogDTO,
 } from '../lib/schemas'
 import { apiRequest } from '../lib/api'
@@ -111,7 +113,57 @@ export function useDeleteProvider() {
   return useMutation({
     mutationFn: (id: string) =>
       apiRequest<{ ok: boolean }>(`/api/providers/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['providers'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['providers'] })
+      qc.invalidateQueries({ queryKey: ['domains'] })
+    },
+  })
+}
+
+// ===== Managed Root Domains =====
+export function useDomains() {
+  return useQuery({
+    queryKey: ['domains'],
+    queryFn: () => apiRequest<{ items: ManagedDomainDTO[] }>('/api/domains'),
+  })
+}
+
+export function useCreateDomain() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (body: { domain: string; providerId: string; remark?: string }) =>
+      apiRequest<{ id: string; domain: string }>('/api/domains', { method: 'POST', body }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['domains'] })
+      qc.invalidateQueries({ queryKey: ['providers'] })
+    },
+  })
+}
+
+export function useSyncProviderDomains() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (providerId: string) =>
+      apiRequest<{ total: number; added: number; domains: string[] }>(
+        `/api/domains/sync/${providerId}`,
+        { method: 'POST' },
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['domains'] })
+      qc.invalidateQueries({ queryKey: ['providers'] })
+    },
+  })
+}
+
+export function useDeleteDomain() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<{ ok: boolean }>(`/api/domains/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['domains'] })
+      qc.invalidateQueries({ queryKey: ['providers'] })
+    },
   })
 }
 
@@ -321,11 +373,16 @@ export function useCaddyReload() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () =>
-      apiRequest<{ ok: boolean; error: string | null }>(`/api/proxies/caddy/reload`, {
+      apiRequest<{
+        ok: boolean
+        error: string | null
+        build?: { activeRoutesCount: number; loadedCertsCount: number; warnings: string[] }
+      }>('/api/proxies/caddy/reload', {
         method: 'POST',
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['dashboard'] })
+      qc.invalidateQueries({ queryKey: ['proxies', 'caddy-preview'] })
     },
   })
 }
@@ -365,5 +422,34 @@ export function useChangePassword() {
   return useMutation({
     mutationFn: (body: { currentPassword: string; newPassword: string }) =>
       apiRequest<{ ok: boolean }>('/api/auth/change-password', { method: 'POST', body }),
+  })
+}
+
+export function useUpdateCheck() {
+  return useQuery({
+    queryKey: ['system', 'update'],
+    queryFn: () => apiRequest<UpdateCheckDTO>('/api/dashboard/system/update'),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+}
+
+export function useRefreshUpdateCheck() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => apiRequest<UpdateCheckDTO>('/api/dashboard/system/update?force=true'),
+    onSuccess: (data) => {
+      qc.setQueryData(['system', 'update'], data)
+    },
+  })
+}
+
+export function useApplyUpdate() {
+  return useMutation({
+    mutationFn: (body: { ghProxy?: string }) =>
+      apiRequest<{ ok: boolean; version: string; restarted: boolean }>(
+        '/api/dashboard/system/update/apply',
+        { method: 'POST', body },
+      ),
   })
 }

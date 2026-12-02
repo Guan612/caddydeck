@@ -1,8 +1,10 @@
+import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute } from '@tanstack/react-router'
-import { KeyRound, Save } from 'lucide-react'
+import { ArrowUpCircle, Copy, ExternalLink, KeyRound, RefreshCw, Save } from 'lucide-react'
 import { z } from 'zod'
 import {
+  ConfirmModal,
   Field,
   extractFieldError,
   fieldInputClass,
@@ -10,7 +12,15 @@ import {
   toggleClass,
   useToast,
 } from '@/components/ui'
-import { useAuditLogs, useChangePassword, useSettings, useUpdateSettings } from '@/hooks/api'
+import {
+  useApplyUpdate,
+  useAuditLogs,
+  useChangePassword,
+  useRefreshUpdateCheck,
+  useSettings,
+  useUpdateCheck,
+  useUpdateSettings,
+} from '@/hooks/api'
 import { formatDateTime } from '@/lib/format'
 import { GlobalSettingsSchema, type GlobalSettings } from '@/lib/schemas'
 
@@ -471,6 +481,214 @@ function ChangePasswordSection(props: {
   )
 }
 
+function SystemUpdateSection(props: {
+  onToast: (msg: string, kind?: 'success' | 'error') => void
+}) {
+  const { data: info, isLoading } = useUpdateCheck()
+  const refreshUpdate = useRefreshUpdateCheck()
+  const applyUpdate = useApplyUpdate()
+  const [ghProxy, setGhProxy] = useState('')
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [restartingTo, setRestartingTo] = useState<string | null>(null)
+
+  const handleCheck = async () => {
+    try {
+      const res = await refreshUpdate.mutateAsync()
+      if (res.error) {
+        props.onToast(`检查更新失败: ${res.error}`, 'error')
+      } else if (res.hasUpdate && res.latestVersion) {
+        props.onToast(`发现新版本 v${res.latestVersion}`)
+      } else {
+        props.onToast(`当前已是最新版本 (v${res.currentVersion})`)
+      }
+    } catch (err) {
+      props.onToast(err instanceof Error ? err.message : '检查更新失败', 'error')
+    }
+  }
+
+  const handleSelfUpdate = async () => {
+    try {
+      const res = await applyUpdate.mutateAsync({ ghProxy: ghProxy.trim() || undefined })
+      setConfirmOpen(false)
+      setRestartingTo(res.version)
+      props.onToast(`新版本 v${res.version} 已下载替换，正在重启服务…`)
+
+      // Poll /api/health until the restarted process comes back online with the new version
+      const deadline = Date.now() + 60_000
+      const poll = async () => {
+        if (Date.now() > deadline) {
+          setRestartingTo(null)
+          props.onToast('等待服务重启超时，请手动刷新页面或查看 systemd 日志', 'error')
+          return
+        }
+        try {
+          const r = await fetch('/api/health', { cache: 'no-store' })
+          if (r.ok) {
+            const payload = (await r.json()) as { version?: string; uptimeSec?: number }
+            if (payload.version === res.version || (payload.uptimeSec ?? 99) < 10) {
+              window.location.reload()
+              return
+            }
+          }
+        } catch {
+          // expected while service is restarting
+        }
+        window.setTimeout(() => void poll(), 1500)
+      }
+      window.setTimeout(() => void poll(), 2000)
+    } catch (err) {
+      setConfirmOpen(false)
+      props.onToast(err instanceof Error ? err.message : '在线升级失败', 'error')
+    }
+  }
+
+  const manualUpgradeCmd = info
+    ? ghProxy.trim()
+      ? `curl -fsSL ${ghProxy.trim().replace(/\/+$/, '')}/https://raw.githubusercontent.com/${info.repo}/main/deploy/install.sh | sudo GH_PROXY=${ghProxy.trim().replace(/\/+$/, '')}/ bash`
+      : `curl -fsSL https://raw.githubusercontent.com/${info.repo}/main/deploy/install.sh | sudo bash`
+    : ''
+
+  return (
+    <div className="card border border-base-300 bg-base-100 shadow-sm">
+      <div className="card-body gap-3.5 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="card-title text-sm">
+            <ArrowUpCircle size={16} className="text-primary" />
+            版本与在线更新
+          </h2>
+          <button
+            type="button"
+            onClick={handleCheck}
+            disabled={refreshUpdate.isPending || restartingTo !== null}
+            className="btn btn-outline btn-xs gap-1.5"
+          >
+            <RefreshCw size={12} className={refreshUpdate.isPending ? 'animate-spin' : ''} />
+            检查更新
+          </button>
+        </div>
+
+        {restartingTo ? (
+          <div role="alert" className="alert alert-info alert-soft text-xs">
+            <span className="loading loading-spinner loading-xs" />
+            <span>
+              正在切换至 v{restartingTo} 并重启服务（数据库结构将自动迁移），完成后页面会自动刷新…
+            </span>
+          </div>
+        ) : null}
+
+        {isLoading || !info ? (
+          <div className="flex items-center gap-2 text-xs text-base-content/60">
+            <span className="loading loading-spinner loading-xs" />
+            正在获取版本信息…
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-3 rounded-box bg-base-200/50 p-3 text-xs">
+              <div>
+                <div className="text-base-content/55">当前版本</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold">v{info.currentVersion}</div>
+              </div>
+              <div>
+                <div className="text-base-content/55">最新版本</div>
+                <div className="mt-0.5 flex items-center gap-2">
+                  <span className="font-mono text-sm font-semibold">
+                    {info.latestVersion ? `v${info.latestVersion}` : '未知'}
+                  </span>
+                  {info.hasUpdate ? (
+                    <span className="badge badge-warning badge-soft badge-xs">有更新</span>
+                  ) : !info.error ? (
+                    <span className="badge badge-success badge-soft badge-xs">最新</span>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+
+            {info.error ? (
+              <div role="alert" className="alert alert-warning alert-soft py-2 text-xs">
+                无法连接 GitHub Releases：{info.error}
+              </div>
+            ) : null}
+
+            {info.hasUpdate && info.releaseNotes ? (
+              <div className="max-h-32 overflow-y-auto rounded-box border border-base-300 bg-base-200/40 p-3 text-xs whitespace-pre-wrap text-base-content/80">
+                {info.releaseNotes}
+              </div>
+            ) : null}
+
+            <Field
+              label="GitHub 下载加速镜像（可选）"
+              hint="国内服务器可填如 https://gh-proxy.com/ 用于加速二进制下载"
+            >
+              <input
+                className={fieldInputClass()}
+                value={ghProxy}
+                onChange={(e) => setGhProxy(e.target.value)}
+                placeholder="https://gh-proxy.com/"
+              />
+            </Field>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {info.hasUpdate && info.canSelfUpdate ? (
+                <button
+                  type="button"
+                  onClick={() => setConfirmOpen(true)}
+                  disabled={applyUpdate.isPending || restartingTo !== null}
+                  className="btn btn-primary btn-sm gap-1.5"
+                >
+                  <ArrowUpCircle size={14} />
+                  一键升级至 v{info.latestVersion}
+                </button>
+              ) : null}
+
+              {info.releaseUrl ? (
+                <a
+                  href={info.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-ghost btn-sm gap-1.5"
+                >
+                  <ExternalLink size={14} />
+                  查看 Release 说明
+                </a>
+              ) : null}
+
+              {manualUpgradeCmd ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(manualUpgradeCmd)
+                    props.onToast('已复制一键升级命令到剪贴板')
+                  }}
+                  className="btn btn-ghost btn-sm gap-1.5"
+                >
+                  <Copy size={14} />
+                  复制命令行升级脚本
+                </button>
+              ) : null}
+            </div>
+
+            {info.hasUpdate && !info.canSelfUpdate ? (
+              <div className="text-xs text-base-content/55">
+                当前非 Linux 单文件二进制运行模式（如 Docker / 本地开发），请使用上方复制的脚本或重新拉取镜像升级。
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      <ConfirmModal
+        open={confirmOpen}
+        title={`确认在线升级至 v${info?.latestVersion ?? ''}`}
+        message="将自动下载新版本 Linux 单文件二进制、校验 SHA256 与 ELF 头、原子替换并重启面板（数据库会在迁移前自动备份，现有配置与证书完整保留）。是否继续？"
+        confirmText="立即升级并重启"
+        loading={applyUpdate.isPending}
+        onCancel={() => setConfirmOpen(false)}
+        onConfirm={() => void handleSelfUpdate()}
+      />
+    </div>
+  )
+}
+
 function SettingsPage() {
   const { show, element } = useToast()
   const { data: settingsData, isLoading } = useSettings()
@@ -502,6 +720,7 @@ function SettingsPage() {
         />
 
         <div className="space-y-5">
+          <SystemUpdateSection onToast={show} />
           <ChangePasswordSection onToast={show} />
 
           <div className="card border border-base-300 bg-base-100 shadow-sm">

@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm'
 import { drizzle, type SqliteRemoteDatabase } from 'drizzle-orm/sqlite-proxy'
 import type { GlobalSettings } from '@/lib/schemas'
 import { getConfig } from '../config'
+import { runDatabaseMigrations } from './migrations'
 import * as schema from './schema'
 
 export * from './schema'
@@ -50,7 +51,9 @@ function executeOnSqlite(
     return { rows: [] }
   }
 
-  const hasReturnArrays = typeof (stmt as unknown as { setReturnArrays?: (v: boolean) => void }).setReturnArrays === 'function'
+  const hasReturnArrays =
+    typeof (stmt as unknown as { setReturnArrays?: (v: boolean) => void }).setReturnArrays ===
+    'function'
   if (hasReturnArrays) {
     ;(stmt as unknown as { setReturnArrays: (v: boolean) => void }).setReturnArrays(true)
   }
@@ -83,7 +86,7 @@ export function getDb(): AppDb {
   sqlite.exec('PRAGMA journal_mode = WAL;')
   sqlite.exec('PRAGMA foreign_keys = ON;')
   sqlite.exec('PRAGMA busy_timeout = 5000;')
-  ensureSchemaCreated(sqlite)
+  runDatabaseMigrations(sqlite, cfg.dbPath)
 
   rawSqlite = sqlite
   drizzleDb = drizzle(
@@ -112,175 +115,6 @@ export function closeDb(): void {
     rawSqlite = null
   }
   drizzleDb = null
-}
-
-function ensureSchemaCreated(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS user (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE,
-      email_verified INTEGER NOT NULL DEFAULT 0,
-      image TEXT,
-      username TEXT UNIQUE,
-      display_username TEXT,
-      role TEXT NOT NULL DEFAULT 'admin',
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS session (
-      id TEXT PRIMARY KEY,
-      expires_at INTEGER NOT NULL,
-      token TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL,
-      ip_address TEXT,
-      user_agent TEXT,
-      user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE
-    );
-    CREATE INDEX IF NOT EXISTS idx_session_user_id ON session(user_id);
-
-    CREATE TABLE IF NOT EXISTS account (
-      id TEXT PRIMARY KEY,
-      account_id TEXT NOT NULL,
-      provider_id TEXT NOT NULL,
-      user_id TEXT NOT NULL REFERENCES user(id) ON DELETE CASCADE,
-      access_token TEXT,
-      refresh_token TEXT,
-      id_token TEXT,
-      access_token_expires_at INTEGER,
-      refresh_token_expires_at INTEGER,
-      scope TEXT,
-      password TEXT,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_account_user_id ON account(user_id);
-
-    CREATE TABLE IF NOT EXISTS verification (
-      id TEXT PRIMARY KEY,
-      identifier TEXT NOT NULL,
-      value TEXT NOT NULL,
-      expires_at INTEGER NOT NULL,
-      created_at INTEGER,
-      updated_at INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS idx_verification_identifier ON verification(identifier);
-
-    CREATE TABLE IF NOT EXISTS settings (
-      key TEXT PRIMARY KEY,
-      value_json TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS dns_providers (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      type TEXT NOT NULL CHECK (type IN ('cloudflare', 'aliyun', 'dnspod')),
-      credentials_encrypted TEXT NOT NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS ddns_rules (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      provider_id TEXT NOT NULL REFERENCES dns_providers(id) ON DELETE RESTRICT,
-      domain TEXT NOT NULL,
-      subdomain TEXT NOT NULL DEFAULT '@',
-      record_type TEXT NOT NULL CHECK (record_type IN ('A', 'AAAA')),
-      ip_source TEXT NOT NULL DEFAULT 'public_api' CHECK (ip_source IN ('public_api', 'interface')),
-      interface_name TEXT,
-      ttl INTEGER NOT NULL DEFAULT 300,
-      proxied INTEGER NOT NULL DEFAULT 0,
-      interval_sec INTEGER NOT NULL DEFAULT 300,
-      enabled INTEGER NOT NULL DEFAULT 1,
-      last_ip TEXT,
-      last_status TEXT NOT NULL DEFAULT 'idle' CHECK (last_status IN ('idle', 'ok', 'error')),
-      last_error TEXT,
-      last_checked_at TEXT,
-      last_updated_at TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS ddns_logs (
-      id TEXT PRIMARY KEY,
-      rule_id TEXT NOT NULL REFERENCES ddns_rules(id) ON DELETE CASCADE,
-      old_ip TEXT,
-      new_ip TEXT,
-      status TEXT NOT NULL CHECK (status IN ('updated', 'unchanged', 'error')),
-      message TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_ddns_logs_rule_created ON ddns_logs(rule_id, created_at DESC);
-
-    CREATE TABLE IF NOT EXISTS certificates (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      domains_json TEXT NOT NULL,
-      challenge_type TEXT NOT NULL CHECK (challenge_type IN ('dns-01', 'http-01', 'manual')),
-      provider_id TEXT REFERENCES dns_providers(id) ON DELETE SET NULL,
-      ca_provider TEXT NOT NULL DEFAULT 'letsencrypt' CHECK (ca_provider IN ('letsencrypt', 'letsencrypt_staging', 'zerossl')),
-      auto_renew INTEGER NOT NULL DEFAULT 1,
-      renew_before_days INTEGER NOT NULL DEFAULT 30,
-      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'issuing', 'active', 'expiring', 'error')),
-      issuer TEXT,
-      not_before TEXT,
-      not_after TEXT,
-      last_error TEXT,
-      last_renewed_at TEXT,
-      cert_path TEXT,
-      key_path TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS cert_logs (
-      id TEXT PRIMARY KEY,
-      certificate_id TEXT NOT NULL REFERENCES certificates(id) ON DELETE CASCADE,
-      action TEXT NOT NULL CHECK (action IN ('issue', 'renew', 'upload')),
-      status TEXT NOT NULL CHECK (status IN ('success', 'error')),
-      message TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_cert_logs_cert_created ON cert_logs(certificate_id, created_at DESC);
-
-    CREATE TABLE IF NOT EXISTS proxy_hosts (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      domains_json TEXT NOT NULL,
-      listen_port INTEGER,
-      http_port INTEGER,
-      upstreams_json TEXT NOT NULL,
-      enable_https INTEGER NOT NULL DEFAULT 1,
-      force_https INTEGER NOT NULL DEFAULT 1,
-      certificate_id TEXT REFERENCES certificates(id) ON DELETE SET NULL,
-      websocket_enabled INTEGER NOT NULL DEFAULT 1,
-      sse_enabled INTEGER NOT NULL DEFAULT 0,
-      upstream_tls_skip_verify INTEGER NOT NULL DEFAULT 0,
-      custom_headers_json TEXT NOT NULL DEFAULT '[]',
-      basic_auth_enabled INTEGER NOT NULL DEFAULT 0,
-      basic_auth_users_json TEXT NOT NULL DEFAULT '[]',
-      ip_acl_mode TEXT NOT NULL DEFAULT 'none' CHECK (ip_acl_mode IN ('none', 'allow', 'deny')),
-      ip_acl_rules_json TEXT NOT NULL DEFAULT '[]',
-      enabled INTEGER NOT NULL DEFAULT 1,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS audit_logs (
-      id TEXT PRIMARY KEY,
-      actor TEXT NOT NULL,
-      action TEXT NOT NULL,
-      target_type TEXT NOT NULL,
-      target_id TEXT,
-      detail TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
-  `)
 }
 
 export function getDefaultGlobalSettings(): GlobalSettings {

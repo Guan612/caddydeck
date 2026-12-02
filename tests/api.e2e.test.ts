@@ -433,4 +433,41 @@ describe('API end-to-end flow (Better Auth + Drizzle + Hono + Caddy)', () => {
     expect(data.caddy.connected).toBe(true)
     expect(data.stats.providersTotal).toBe(1)
   })
+
+  it('manages root domains, auto-backfills from DDNS, and aggregates linked resources', async () => {
+    // example.com should already be auto-backfilled from the DDNS rule created earlier
+    const listRes1 = await req('GET', '/api/domains', undefined, adminCookie)
+    expect(listRes1.status).toBe(200)
+    const { items: domains1 } = await listRes1.json()
+    const exampleDomain = domains1.find((d: { domain: string }) => d.domain === 'example.com')
+    expect(exampleDomain).toBeDefined()
+    expect(exampleDomain.ddnsRules.length).toBe(1)
+    expect(exampleDomain.ddnsRules[0].fqdn).toBe('home.example.com')
+
+    // Manually add test.example.com root domain and verify uploaded cert links under it
+    const providersRes = await req('GET', '/api/providers', undefined, adminCookie)
+    const { items: providers } = await providersRes.json()
+    const addRes = await req(
+      'POST',
+      '/api/domains',
+      { domain: 'test.example.com', providerId: providers[0].id, remark: '测试根域名' },
+      adminCookie,
+    )
+    expect(addRes.status).toBe(201)
+
+    // Duplicate domain rejected with 409
+    const dupRes = await req(
+      'POST',
+      '/api/domains',
+      { domain: 'test.example.com', providerId: providers[0].id },
+      adminCookie,
+    )
+    expect(dupRes.status).toBe(409)
+
+    const listRes2 = await req('GET', '/api/domains', undefined, adminCookie)
+    const { items: domains2 } = await listRes2.json()
+    const testDom = domains2.find((d: { domain: string }) => d.domain === 'test.example.com')
+    expect(testDom).toBeDefined()
+    expect(testDom.certificates.length).toBeGreaterThanOrEqual(1)
+  })
 })

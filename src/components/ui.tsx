@@ -1,5 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
-import { AlertCircle, CheckCircle2, X } from 'lucide-react'
+import { type FormEvent, type ReactNode } from 'react'
+import { X } from 'lucide-react'
+import { toast } from 'sonner'
 
 interface ModalProps {
   open: boolean
@@ -152,30 +153,27 @@ export function fieldSelectClass(hasError?: boolean): string {
   return hasError ? 'select select-sm select-error w-full' : selectClass
 }
 
-interface ToastState {
-  message: string
-  kind: 'success' | 'error'
-}
+export { toast }
+
+export type ToastKind = 'success' | 'error' | 'warning' | 'info'
 
 export function useToast() {
-  const [toast, setToast] = useState<ToastState | null>(null)
-
-  const show = (message: string, kind: 'success' | 'error' = 'success') => {
-    setToast({ message, kind })
-    window.setTimeout(() => setToast(null), 3500)
+  const show = (message: string, kind: ToastKind = 'success') => {
+    switch (kind) {
+      case 'error':
+        toast.error(message)
+        break
+      case 'warning':
+        toast.warning(message)
+        break
+      case 'info':
+        toast.info(message)
+        break
+      default:
+        toast.success(message)
+        break
+    }
   }
 
-  const element = toast ? (
-    <div className="toast toast-top toast-end z-[70]">
-      <div
-        role="alert"
-        className={`alert shadow-lg ${toast.kind === 'success' ? 'alert-success' : 'alert-error'}`}
-      >
-        {toast.kind === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-        <span className="text-sm">{toast.message}</span>
-      </div>
-    </div>
-  ) : null
-
-  return { show, element }
+  return { show, element: null }
 }

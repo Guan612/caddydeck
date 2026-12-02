@@ -151,6 +151,13 @@ export class DnspodDnsProvider implements DnsProviderAdapter {
     return matched
   }
 
+  async listDomains(): Promise<string[]> {
+    const resp = await this.request<{ DomainList?: DnspodDomainItem[] }>('DescribeDomainList', {
+      Limit: 100,
+    })
+    return Array.from(new Set((resp.DomainList ?? []).map((d) => d.Name.toLowerCase()))).sort()
+  }
+
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     try {
       const resp = await this.request<{

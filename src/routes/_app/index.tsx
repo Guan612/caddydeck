@@ -11,6 +11,7 @@ import {
   WifiOff,
   XOctagon,
 } from 'lucide-react'
+import { toast } from '@/components/ui'
 import { useOverview, useRefreshPublicIp } from '@/hooks/api'
 import { formatRelativeTime } from '@/lib/format'
 import type { DashboardOverviewDTO } from '@/lib/schemas'
@@ -20,8 +21,30 @@ export const Route = createFileRoute('/_app/')({
 })
 
 function OverviewPage() {
-  const { data: overview, isLoading, refetch } = useOverview()
+  const { data: overview, isLoading, isFetching, refetch } = useOverview()
   const refreshIp = useRefreshPublicIp()
+
+  const handleRefreshIp = async () => {
+    try {
+      const res = await refreshIp.mutateAsync()
+      const parts = [
+        res.publicIp.ipv4 ? `IPv4: ${res.publicIp.ipv4}` : null,
+        res.publicIp.ipv6 ? `IPv6: ${res.publicIp.ipv6}` : null,
+      ].filter(Boolean)
+      toast.success(parts.length > 0 ? `公网 IP 已刷新（${parts.join(' · ')}）` : '探测完成，未检测到公网 IP')
+    } catch (err) {
+      toast.error(err instanceof Error ? `公网 IP 刷新失败：${err.message}` : '公网 IP 刷新失败')
+    }
+  }
+
+  const handleRefetch = async () => {
+    const res = await refetch()
+    if (res.isError) {
+      toast.error('刷新面板数据失败')
+    } else {
+      toast.success('面板数据已刷新')
+    }
+  }
 
   if (isLoading || !overview) {
     return (
@@ -47,19 +70,20 @@ function OverviewPage() {
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => refreshIp.mutate()}
+            onClick={() => void handleRefreshIp()}
             disabled={refreshIp.isPending}
             className="btn btn-outline btn-sm gap-1.5"
           >
             <RefreshCw size={13} className={refreshIp.isPending ? 'animate-spin' : ''} />
-            刷新公网 IP
+            {refreshIp.isPending ? '探测中…' : '刷新公网 IP'}
           </button>
           <button
             type="button"
-            onClick={() => void refetch()}
+            onClick={() => void handleRefetch()}
+            disabled={isFetching}
             className="btn btn-ghost btn-sm gap-1.5"
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={13} className={isFetching ? 'animate-spin' : ''} />
             刷新面板
           </button>
         </div>

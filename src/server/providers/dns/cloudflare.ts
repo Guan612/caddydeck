@@ -94,6 +94,15 @@ export class CloudflareDnsProvider implements DnsProviderAdapter {
     throw new Error(`在 Cloudflare 账号下未找到与 ${clean} 匹配的活跃 Zone`)
   }
 
+  async listDomains(): Promise<string[]> {
+    if (this.configuredZoneId) {
+      const zone = await this.request<CfZone>(`/zones/${this.configuredZoneId}`)
+      return zone?.name ? [zone.name.toLowerCase()] : []
+    }
+    const zones = await this.request<CfZone[]>('/zones?status=active&per_page=50')
+    return Array.from(new Set(zones.map((z) => z.name.toLowerCase()))).sort()
+  }
+
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     try {
       try {

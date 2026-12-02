@@ -141,6 +141,23 @@ describe('Cloudflare DNS provider', () => {
     expect(res.ok).toBe(false)
     expect(res.message).toContain('9109')
   })
+
+  it('lists active hosted zones via listDomains()', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        success: true,
+        result: [
+          { id: 'z2', name: 'beta.org' },
+          { id: 'z1', name: 'alpha.com' },
+        ],
+      }),
+    )
+    const provider = new CloudflareDnsProvider(
+      { apiToken: 'cf-t' },
+      fetchMock as unknown as typeof globalThis.fetch,
+    )
+    expect(await provider.listDomains()).toEqual(['alpha.com', 'beta.org'])
+  })
 })
 
 // ===== Aliyun =====

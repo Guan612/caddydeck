@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Download,
   History,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,14 +32,15 @@ import {
   useCertificates,
   useCreateCertificate,
   useDeleteCertificate,
+  useDomains,
   useProviders,
   useRenewCertificate,
   useSettings,
   useUpdateCertificate,
   useUploadCertificate,
 } from '@/hooks/api'
-import { formatDateTime, formatRelativeTime } from '@/lib/format'
-import type { CertificateDTO } from '@/lib/schemas'
+import { formatDateTime, formatFqdn, formatRelativeTime } from '@/lib/format'
+import type { CertificateDTO, ManagedDomainDTO } from '@/lib/schemas'
 
 export const Route = createFileRoute('/_app/certificates')({
   component: CertificatesPage,
@@ -50,10 +52,55 @@ const DomainLineSchema = z
   .toLowerCase()
   .regex(/^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/, '存在无效域名（支持 example.com 或 *.example.com）')
 
+const SubdomainTokenSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine(
+    (v) => v === '@' || v === '*' || /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(v),
+    '存在无效子域名前缀',
+  )
+
+type DomainInputMode = 'root' | 'manual'
+type RootScope = 'root_wildcard' | 'wildcard_only' | 'subdomains'
+
+function computeTargetDomains(v: {
+  inputMode: DomainInputMode
+  rootDomain: string
+  scope: RootScope
+  subdomainsInput: string
+  manualDomains: string
+}): string[] {
+  if (v.inputMode === 'manual') {
+    return Array.from(
+      new Set(
+        v.manualDomains
+          .split(/[\n,]/)
+          .map((d) => d.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    )
+  }
+
+  const root = v.rootDomain.trim().toLowerCase()
+  if (!root) return []
+  if (v.scope === 'root_wildcard') return [root, `*.${root}`]
+  if (v.scope === 'wildcard_only') return [`*.${root}`]
+  const subs = v.subdomainsInput
+    .split(/[\n,]/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+  return Array.from(new Set(subs.map((s) => formatFqdn(root, s))))
+}
+
 const IssueCertFormSchema = z
   .object({
+    inputMode: z.enum(['root', 'manual']),
+    rootDomain: z.string(),
+    scope: z.enum(['root_wildcard', 'wildcard_only', 'subdomains']),
+    subdomainsInput: z.string(),
+    manualDomains: z.string(),
     name: z.string().trim().min(1, '请输入证书名称').max(100),
-    domains: z.string(),
     challengeType: z.enum(['dns-01', 'http-01']),
     providerId: z.string(),
     caProvider: z.enum(['letsencrypt', 'letsencrypt_staging', 'zerossl']),
@@ -61,31 +108,61 @@ const IssueCertFormSchema = z
     renewBeforeDays: z.number().int().min(1).max(60),
   })
   .superRefine((v, ctx) => {
-    const lines = v.domains
-      .split('\n')
-      .map((d) => d.trim().toLowerCase())
-      .filter(Boolean)
-    if (lines.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['domains'],
-        message: '请至少填写一个域名',
-      })
-    } else {
-      for (const line of lines) {
-        const parsed = DomainLineSchema.safeParse(line)
-        if (!parsed.success) {
+    if (v.inputMode === 'root') {
+      if (!v.rootDomain) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['rootDomain'],
+          message: '请选择一个托管根域名',
+        })
+      }
+      if (v.scope === 'subdomains') {
+        const subs = v.subdomainsInput
+          .split(/[\n,]/)
+          .map((s) => s.trim().toLowerCase())
+          .filter(Boolean)
+        if (subs.length === 0) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
-            path: ['domains'],
-            message: `无效域名: ${line}`,
+            path: ['subdomainsInput'],
+            message: '请至少输入一个子域名前缀（如 nas、blog 或 @）',
+          })
+        } else {
+          for (const s of subs) {
+            if (!SubdomainTokenSchema.safeParse(s).success) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['subdomainsInput'],
+                message: `无效子域名前缀: ${s}`,
+              })
+              break
+            }
+          }
+        }
+      }
+    }
+
+    const targets = computeTargetDomains(v)
+    if (targets.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [v.inputMode === 'root' ? 'subdomainsInput' : 'manualDomains'],
+        message: '请至少指定一个有效域名',
+      })
+    } else {
+      for (const d of targets) {
+        if (!DomainLineSchema.safeParse(d).success) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [v.inputMode === 'root' ? 'subdomainsInput' : 'manualDomains'],
+            message: `无效域名: ${d}`,
           })
           break
         }
       }
     }
 
-    const hasWildcard = lines.some((d) => d.startsWith('*.'))
+    const hasWildcard = targets.some((d) => d.startsWith('*.'))
     if (hasWildcard && v.challengeType !== 'dns-01') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -118,18 +195,25 @@ const EditCertFormSchema = z.object({
 function IssueCertModal(props: {
   defaultCa: 'letsencrypt' | 'letsencrypt_staging' | 'zerossl'
   dnsProviders: Array<{ id: string; name: string; type: string }>
+  managedDomains: ManagedDomainDTO[]
   hasEmail: boolean
   onClose: () => void
   onToast: (msg: string, kind?: 'success' | 'error') => void
 }) {
   const createCert = useCreateCertificate()
+  const firstDomain = props.managedDomains[0]
+  const initialMode: DomainInputMode = firstDomain ? 'root' : 'manual'
 
   const form = useForm({
     defaultValues: {
-      name: '',
-      domains: '',
+      inputMode: initialMode,
+      rootDomain: firstDomain?.domain ?? '',
+      scope: 'root_wildcard' as RootScope,
+      subdomainsInput: '',
+      manualDomains: '',
+      name: firstDomain ? `${firstDomain.domain} 泛域名证书` : '',
       challengeType: 'dns-01' as 'dns-01' | 'http-01',
-      providerId: props.dnsProviders[0]?.id ?? '',
+      providerId: firstDomain?.providerId ?? props.dnsProviders[0]?.id ?? '',
       caProvider: props.defaultCa,
       autoRenew: true,
       renewBeforeDays: 30,
@@ -138,10 +222,7 @@ function IssueCertModal(props: {
       onSubmit: IssueCertFormSchema,
     },
     onSubmit: async ({ value }) => {
-      const domains = value.domains
-        .split('\n')
-        .map((d) => d.trim().toLowerCase())
-        .filter(Boolean)
+      const domains = computeTargetDomains(value)
       try {
         const res = await createCert.mutateAsync({
           name: value.name.trim(),
@@ -164,6 +245,23 @@ function IssueCertModal(props: {
       }
     },
   })
+
+  const handleRootDomainChange = (nextRoot: string) => {
+    form.setFieldValue('rootDomain', nextRoot)
+    const found = props.managedDomains.find((d) => d.domain === nextRoot)
+    if (found) {
+      form.setFieldValue('providerId', found.providerId)
+      const currentName = form.state.values.name.trim()
+      if (!currentName || currentName.endsWith('泛域名证书') || currentName.endsWith('证书')) {
+        form.setFieldValue(
+          'name',
+          form.state.values.scope === 'subdomains'
+            ? `${found.domain} 子域名证书`
+            : `${found.domain} 泛域名证书`,
+        )
+      }
+    }
+  }
 
   return (
     <Modal
@@ -206,6 +304,192 @@ function IssueCertModal(props: {
             尚未配置 ACME 联系邮箱，建议前往「系统设置」填写以便接收 CA 到期提醒。
           </div>
         ) : null}
+
+        {/* Mode Switcher: Root Domain vs Manual */}
+        <form.Subscribe selector={(s) => s.values.inputMode}>
+          {(inputMode) => (
+            <div className="flex items-center justify-between gap-2">
+              <div role="tablist" className="tabs tabs-box tabs-xs">
+                <button
+                  type="button"
+                  role="tab"
+                  className={`tab ${inputMode === 'root' ? 'tab-active' : ''}`}
+                  disabled={props.managedDomains.length === 0}
+                  onClick={() => form.setFieldValue('inputMode', 'root')}
+                >
+                  按根域名选择（推荐）
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  className={`tab ${inputMode === 'manual' ? 'tab-active' : ''}`}
+                  onClick={() => form.setFieldValue('inputMode', 'manual')}
+                >
+                  手动多行输入
+                </button>
+              </div>
+              {props.managedDomains.length === 0 ? (
+                <Link to="/domains" className="link link-primary text-xs">
+                  去同步根域名 →
+                </Link>
+              ) : null}
+            </div>
+          )}
+        </form.Subscribe>
+
+        <form.Subscribe
+          selector={(s) => ({
+            inputMode: s.values.inputMode,
+            rootDomain: s.values.rootDomain,
+            scope: s.values.scope,
+            subdomainsInput: s.values.subdomainsInput,
+            manualDomains: s.values.manualDomains,
+          })}
+        >
+          {(state) => {
+            const previewDomains = computeTargetDomains(state)
+            return (
+              <>
+                {state.inputMode === 'root' ? (
+                  <div className="space-y-3 rounded-box border border-base-300 bg-base-200/40 p-3.5">
+                    <form.Field name="rootDomain">
+                      {(field) => {
+                        const err = field.state.meta.isTouched
+                          ? extractFieldError(field.state.meta.errors)
+                          : null
+                        return (
+                          <Field
+                            label="托管根域名"
+                            required
+                            hint="切换根域名会自动关联对应的 DNS 服务商凭据"
+                            error={err}
+                          >
+                            <select
+                              className={fieldSelectClass(Boolean(err))}
+                              value={field.state.value}
+                              onBlur={field.handleBlur}
+                              onChange={(e) => handleRootDomainChange(e.target.value)}
+                            >
+                              <option value="">请选择根域名</option>
+                              {props.managedDomains.map((d) => (
+                                <option key={d.id} value={d.domain}>
+                                  {d.domain} ({d.providerName} · {d.providerType})
+                                </option>
+                              ))}
+                            </select>
+                          </Field>
+                        )
+                      }}
+                    </form.Field>
+
+                    <div>
+                      <div className="mb-1.5 text-xs font-medium text-base-content/75">
+                        覆盖范围
+                      </div>
+                      <div className="join w-full">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            form.setFieldValue('scope', 'root_wildcard')
+                            form.setFieldValue('challengeType', 'dns-01')
+                          }}
+                          className={`btn btn-xs join-item flex-1 ${
+                            state.scope === 'root_wildcard' ? 'btn-primary' : 'btn-ghost border-base-300'
+                          }`}
+                        >
+                          根域名 + 泛域名 (推荐)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            form.setFieldValue('scope', 'wildcard_only')
+                            form.setFieldValue('challengeType', 'dns-01')
+                          }}
+                          className={`btn btn-xs join-item flex-1 ${
+                            state.scope === 'wildcard_only' ? 'btn-primary' : 'btn-ghost border-base-300'
+                          }`}
+                        >
+                          仅泛域名 (*.)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => form.setFieldValue('scope', 'subdomains')}
+                          className={`btn btn-xs join-item flex-1 ${
+                            state.scope === 'subdomains' ? 'btn-primary' : 'btn-ghost border-base-300'
+                          }`}
+                        >
+                          指定子域名
+                        </button>
+                      </div>
+                    </div>
+
+                    {state.scope === 'subdomains' ? (
+                      <form.Field name="subdomainsInput">
+                        {(field) => {
+                          const err = field.state.meta.isTouched
+                            ? extractFieldError(field.state.meta.errors)
+                            : null
+                          return (
+                            <Field
+                              label="子域名前缀"
+                              required
+                              hint={`用逗号或换行分隔，例如 nas, blog, @（自动拼接 .${state.rootDomain || 'example.com'}）`}
+                              error={err}
+                            >
+                              <input
+                                className={`${fieldInputClass(Boolean(err))} font-mono`}
+                                value={field.state.value}
+                                onBlur={field.handleBlur}
+                                onChange={(e) => field.handleChange(e.target.value)}
+                                placeholder="nas, ha, blog"
+                              />
+                            </Field>
+                          )
+                        }}
+                      </form.Field>
+                    ) : null}
+
+                    {previewDomains.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
+                        <span className="text-base-content/55">将签发：</span>
+                        {previewDomains.map((d) => (
+                          <span key={d} className="badge badge-info badge-soft badge-xs font-mono">
+                            {d}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : (
+                  <form.Field name="manualDomains">
+                    {(field) => {
+                      const err = field.state.meta.isTouched
+                        ? extractFieldError(field.state.meta.errors)
+                        : null
+                      return (
+                        <Field
+                          label="域名列表"
+                          required
+                          hint="每行一个域名；泛域名写作 *.example.com（泛域名仅支持 DNS-01）"
+                          error={err}
+                        >
+                          <textarea
+                            className={`${fieldTextareaClass(Boolean(err))} min-h-20 font-mono`}
+                            value={field.state.value}
+                            onBlur={field.handleBlur}
+                            onChange={(e) => field.handleChange(e.target.value)}
+                            placeholder={'example.com\n*.example.com'}
+                          />
+                        </Field>
+                      )
+                    }}
+                  </form.Field>
+                )}
+              </>
+            )
+          }}
+        </form.Subscribe>
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <form.Field name="name">
             {(field) => {
@@ -245,30 +529,6 @@ function IssueCertModal(props: {
             )}
           </form.Field>
         </div>
-
-        <form.Field name="domains">
-          {(field) => {
-            const err = field.state.meta.isTouched
-              ? extractFieldError(field.state.meta.errors)
-              : null
-            return (
-              <Field
-                label="域名列表"
-                required
-                hint="每行一个域名；泛域名写作 *.example.com（泛域名仅支持 DNS-01）"
-                error={err}
-              >
-                <textarea
-                  className={`${fieldTextareaClass(Boolean(err))} min-h-20 font-mono`}
-                  value={field.state.value}
-                  onBlur={field.handleBlur}
-                  onChange={(e) => field.handleChange(e.target.value)}
-                  placeholder={'example.com\n*.example.com'}
-                />
-              </Field>
-            )
-          }}
-        </form.Field>
 
         <form.Subscribe selector={(s) => s.values.challengeType}>
           {(challengeType) => (
@@ -642,6 +902,7 @@ function CertificatesPage() {
   const qc = useQueryClient()
   const { data: certsData, isLoading } = useCertificates()
   const { data: providersData } = useProviders()
+  const { data: domainsData } = useDomains()
   const { data: settingsData } = useSettings()
 
   const [issueOpen, setIssueOpen] = useState(false)
@@ -654,6 +915,7 @@ function CertificatesPage() {
 
   const certs = certsData?.items ?? []
   const dnsProviders = providersData?.items ?? []
+  const managedDomains = domainsData?.items ?? []
   const email = settingsData?.settings.acmeEmail ?? ''
 
   const statusMeta = (cert: CertificateDTO) => {
@@ -676,6 +938,7 @@ function CertificatesPage() {
 
   const renewCert = useRenewCertificate()
   const deleteCert = useDeleteCertificate()
+  const [renewingId, setRenewingId] = useState<string | null>(null)
 
   return (
     <div className="space-y-5">
@@ -684,8 +947,7 @@ function CertificatesPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">SSL 证书管理</h1>
           <p className="mt-1 text-xs text-base-content/60">
-            通过 DNS-01 / HTTP-01 自动签发 Let's Encrypt / ZeroSSL 证书并自动续签，或导入自有证书
-            {email ? '' : ' · 尚未配置 ACME 邮箱，请前往系统设置填写'}
+            选择已纳管的根域名即可一键申请泛域名证书并自动续签，或导入自有 PEM 证书
           </p>
         </div>
         <div className="flex gap-2">
@@ -718,6 +980,16 @@ function CertificatesPage() {
             </Link>
           </span>
         </div>
+      ) : managedDomains.length === 0 ? (
+        <div role="alert" className="alert alert-info alert-soft text-sm">
+          <Layers size={18} />
+          <span>
+            提示：先在「域名管理」同步或添加根域名后，申请证书时可直接下拉选择根域名并自动绑定 DNS 凭据。
+            <Link to="/domains" className="link ml-1 font-medium">
+              前往同步域名 →
+            </Link>
+          </span>
+        </div>
       ) : null}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
@@ -728,7 +1000,7 @@ function CertificatesPage() {
         ) : certs.length === 0 ? (
           <div className="card col-span-full border border-base-300 bg-base-100">
             <div className="card-body py-14 text-center text-sm text-base-content/55">
-              暂无证书，点击右上角「申请证书」为你的域名自动签发泛域名证书
+              暂无证书，点击右上角「申请证书」为你的根域名一键签发泛域名证书
             </div>
           </div>
         ) : (
@@ -760,18 +1032,25 @@ function CertificatesPage() {
                       <button
                         type="button"
                         title="续签"
-                        disabled={renewCert.isPending || cert.challengeType === 'manual'}
+                        disabled={renewingId !== null || cert.challengeType === 'manual'}
                         onClick={async () => {
+                          setRenewingId(cert.id)
+                          show(`正在为「${cert.name}」向 CA 申请续签，请稍候…`, 'info')
                           try {
                             await renewCert.mutateAsync(cert.id)
-                            show('续签成功')
+                            show(`证书「${cert.name}」续签成功并已热重载 Caddy`)
                           } catch (err) {
                             show(err instanceof Error ? err.message : '续签失败', 'error')
+                          } finally {
+                            setRenewingId(null)
                           }
                         }}
                         className="btn btn-ghost btn-xs btn-square text-success disabled:opacity-30"
                       >
-                        <RefreshCw size={14} />
+                        <RefreshCw
+                          size={14}
+                          className={renewingId === cert.id ? 'animate-spin' : ''}
+                        />
                       </button>
                       <button
                         type="button"
@@ -863,6 +1142,7 @@ function CertificatesPage() {
         <IssueCertModal
           defaultCa={settingsData?.settings.acmeDefaultCa ?? 'letsencrypt'}
           dnsProviders={dnsProviders}
+          managedDomains={managedDomains}
           hasEmail={Boolean(email)}
           onClose={() => setIssueOpen(false)}
           onToast={show}

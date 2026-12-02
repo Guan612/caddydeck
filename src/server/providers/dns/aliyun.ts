@@ -123,6 +123,16 @@ export class AliyunDnsProvider implements DnsProviderAdapter {
     return matched
   }
 
+  async listDomains(): Promise<string[]> {
+    const resp = await this.rpc<{ Domains?: { Domain?: AliyunDomainItem[] } }>('DescribeDomains', {
+      PageNumber: 1,
+      PageSize: 100,
+    })
+    return Array.from(
+      new Set((resp.Domains?.Domain ?? []).map((d) => d.DomainName.toLowerCase())),
+    ).sort()
+  }
+
   async testConnection(): Promise<{ ok: boolean; message: string }> {
     try {
       const resp = await this.rpc<{

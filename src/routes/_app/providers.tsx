@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { Pencil, PlugZap, Plus, Trash2 } from 'lucide-react'
+import { CloudDownload, Pencil, PlugZap, Plus, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import {
   ConfirmModal,
@@ -16,6 +16,7 @@ import {
   useCreateProvider,
   useDeleteProvider,
   useProviders,
+  useSyncProviderDomains,
   useTestProvider,
   useUpdateProvider,
 } from '@/hooks/api'
@@ -404,6 +405,20 @@ function ProvidersPage() {
   const providers = providersData?.items ?? []
   const deleteProvider = useDeleteProvider()
   const testProvider = useTestProvider()
+  const syncDomains = useSyncProviderDomains()
+  const [syncingId, setSyncingId] = useState<string | null>(null)
+
+  const handleSyncDomains = async (p: DnsProviderDTO) => {
+    setSyncingId(p.id)
+    try {
+      const res = await syncDomains.mutateAsync(p.id)
+      show(`已从「${p.name}」同步 ${res.total} 个根域名（新增 ${res.added} 个）`)
+    } catch (err) {
+      show(err instanceof Error ? err.message : '同步域名失败', 'error')
+    } finally {
+      setSyncingId(null)
+    }
+  }
 
   const handleTest = async (p: DnsProviderDTO) => {
     setTestingId(p.id)
@@ -471,6 +486,16 @@ function ProvidersPage() {
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
+                        onClick={() => handleSyncDomains(p)}
+                        disabled={syncingId === p.id}
+                        className="btn btn-ghost btn-xs gap-1"
+                        title="拉取该账号下的托管根域名"
+                      >
+                        <CloudDownload size={13} />
+                        {syncingId === p.id ? '同步中…' : '同步域名'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleTest(p)}
                         disabled={testingId === p.id}
                         className="btn btn-ghost btn-xs"
@@ -508,7 +533,10 @@ function ProvidersPage() {
                     ))}
                   </dl>
 
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
+                    <span className="badge badge-info badge-soft badge-sm">
+                      根域名 × {p.domainCount}
+                    </span>
                     <span className="badge badge-outline badge-sm">DDNS 规则 × {p.ddnsCount}</span>
                     <span className="badge badge-outline badge-sm">证书 × {p.certCount}</span>
                   </div>
