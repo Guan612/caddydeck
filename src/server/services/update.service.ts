@@ -42,7 +42,7 @@ export function getAppVersion(): string {
   } catch {
     // ignore
   }
-  return '1.4.1'
+  return '1.4.2'
 }
 
 export function getUpdateRepo(): string {

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute } from '@tanstack/react-router'
-import { Braces, CheckCircle2, Globe, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Braces, CheckCircle2, Globe, Pause, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import {
   ConfirmModal,
@@ -1340,7 +1340,11 @@ function ProxiesPage() {
                         }}
                         className="btn btn-ghost btn-xs btn-square"
                       >
-                        <Play size={14} className={host.enabled ? 'rotate-180' : ''} />
+                        {host.enabled ? (
+                          <Pause size={14} className="text-warning" />
+                        ) : (
+                          <Play size={14} className="text-success" />
+                        )}
                       </button>
                       <button
                         type="button"

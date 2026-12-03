@@ -192,7 +192,7 @@ export function AppShell() {
           <div className="space-y-2 border-t border-base-300 p-3">
             <div className="flex items-center justify-between px-2 text-xs text-base-content/55">
               <span className="font-mono">
-                CaddyDeck v{updateInfo?.currentVersion ?? '1.4.1'}
+                CaddyDeck v{updateInfo?.currentVersion ?? '1.4.2'}
               </span>
               {updateInfo?.hasUpdate && updateInfo.latestVersion ? (
                 <Link
