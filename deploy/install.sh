@@ -56,10 +56,23 @@ fi
 download_file() {
   local url="$1"
   local output="$2"
+  local mode="${3:-quiet}"
   if [[ "$DOWNLOADER" == "curl" ]]; then
-    curl -fL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 15 -o "$output" "$url"
+    if [[ "$mode" == "progress" ]]; then
+      curl -fL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 15 -o "$output" "$url"
+    else
+      curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 15 -o "$output" "$url"
+    fi
   else
-    wget -q --https-only --tries=3 --timeout=15 -O "$output" "$url"
+    if [[ "$mode" == "progress" ]]; then
+      if wget --help 2>&1 | grep -q -- '--show-progress'; then
+        wget -q --show-progress --progress=bar:force:noscroll --https-only --tries=3 --timeout=15 -O "$output" "$url"
+      else
+        wget --https-only --tries=3 --timeout=15 -O "$output" "$url"
+      fi
+    else
+      wget -q --https-only --tries=3 --timeout=15 -O "$output" "$url"
+    fi
   fi
 }
 
@@ -153,7 +166,7 @@ else
   fi
 
   log "下载面板二进制 (${DASHBOARD_ARCH}): ${BIN_URL}"
-  download_file "$BIN_URL" "$TMP_BIN" || die "下载面板二进制失败，请检查网络或配置 GH_PROXY 加速地址"
+  download_file "$BIN_URL" "$TMP_BIN" "progress" || die "下载面板二进制失败，请检查网络或配置 GH_PROXY 加速地址"
 
   if [[ -n "$SHA_URL" ]]; then
     log "从 GitHub 官方获取 SHA256SUMS.txt 并校验完整性..."
@@ -181,7 +194,7 @@ else
   CADDY_GH_URL="$(with_gh_proxy "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/${CADDY_ASSET}")"
   CADDY_SUMS_URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_checksums.txt"
 
-  download_file "$CADDY_GH_URL" "$TARBALL" || die "Caddy 下载失败，请检查服务器网络或设置 GH_PROXY 后重试"
+  download_file "$CADDY_GH_URL" "$TARBALL" "progress" || die "Caddy 下载失败，请检查服务器网络或设置 GH_PROXY 后重试"
   download_file "$CADDY_SUMS_URL" "$TMP_CADDY_SUMS" || die "无法从官方获取 Caddy 校验文件，已中止安装"
   verify_checksum "$TARBALL" "$TMP_CADDY_SUMS" "$CADDY_ASSET"
   tar -xzf "$TARBALL" -C "$(dirname "$CADDY_BIN")" caddy || die "Caddy 解压失败"
