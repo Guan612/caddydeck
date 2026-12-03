@@ -13,6 +13,10 @@ export interface AppConfig {
   acmeChallengeUpstream: string
   appSecretEnv: string
   cookieSecure: boolean
+  trustProxy: boolean
+  allowRemoteCaddyAdmin: boolean
+  setupToken: string
+  trustedOrigins: string[]
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -22,6 +26,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const caddyCertsDir = env.CADDY_CERTS_DIR?.trim()
     ? env.CADDY_CERTS_DIR.trim()
     : certsDir
+  const trustedOrigins = (env.TRUSTED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
 
   return {
     host: env.HOST || '0.0.0.0',
@@ -36,6 +44,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     acmeChallengeUpstream: env.ACME_CHALLENGE_UPSTREAM || `127.0.0.1:${Number.isFinite(port) && port > 0 ? port : 9659}`,
     appSecretEnv: env.APP_SECRET || '',
     cookieSecure: env.COOKIE_SECURE === 'true',
+    trustProxy: env.TRUST_PROXY === 'true',
+    allowRemoteCaddyAdmin: env.ALLOW_REMOTE_CADDY_ADMIN === 'true',
+    setupToken: (env.SETUP_TOKEN || '').trim(),
+    trustedOrigins,
   }
 }
 

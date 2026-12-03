@@ -5,6 +5,8 @@ Wants=network-online.target caddy-dashboard.service
 
 [Service]
 Type=simple
+User=caddydeck
+Group=caddydeck
 WorkingDirectory=/opt/ddns-proxy-dashboard
 EnvironmentFile=-/etc/ddns-proxy-dashboard/dashboard.env
 Environment=NODE_ENV=production
@@ -17,6 +19,12 @@ ExecStart=/usr/bin/env node /opt/ddns-proxy-dashboard/dist/prod-server.mjs
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/ddns-proxy-dashboard /opt/ddns-proxy-dashboard/bin
 
 [Install]
 WantedBy=multi-user.target

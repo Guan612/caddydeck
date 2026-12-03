@@ -6,6 +6,7 @@ import { createHonoApp } from './app'
 import { ensureBackgroundServicesStarted } from './bootstrap'
 import { getConfig } from './config'
 import { serveDualStack } from './listener'
+import { securityHeadersMiddleware } from './security'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // When bundled to dist/prod-server.mjs, __dirname is dist/
@@ -25,6 +26,7 @@ async function main() {
   const tanstackHandler = tanstackModule.default
 
   const rootApp = new Hono()
+  rootApp.use('*', securityHeadersMiddleware)
 
   // Mount Hono API & ACME HTTP-01 routes directly
   const apiApp = createHonoApp()

@@ -3,6 +3,7 @@ import type { CaddyStatusDTO } from '@/lib/schemas'
 import { getConfig } from '@/server/config'
 import { certificates, getDb, getGlobalSettings, proxyHosts } from '@/server/db'
 import type { FetchFn } from '@/server/providers/dns/types'
+import { validateCaddyAdminUrl } from '@/server/security'
 import { buildCaddyConfig, type CaddyConfigBuildResult } from './caddy.builder'
 
 let syncState: {
@@ -45,7 +46,22 @@ export async function syncCaddyConfig(
 ): Promise<{ ok: boolean; error: string | null; build: CaddyConfigBuildResult }> {
   const settings = await getGlobalSettings()
   const build = await generateCurrentCaddyConfig()
-  const adminUrl = settings.caddyAdminUrl.replace(/\/+$/, '')
+
+  let adminUrl: string
+  try {
+    adminUrl = validateCaddyAdminUrl(settings.caddyAdminUrl)
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Caddy Admin URL 校验失败'
+    syncState = {
+      connected: false,
+      lastSyncAt: new Date().toISOString(),
+      lastSyncStatus: 'error',
+      lastSyncError: errMsg,
+      activeRoutesCount: build.activeRoutesCount,
+      loadedCertsCount: build.loadedCertsCount,
+    }
+    return { ok: false, error: errMsg, build }
+  }
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 5000)
@@ -61,8 +77,9 @@ export async function syncCaddyConfig(
     })
 
     if (!res.ok) {
-      const bodyText = await res.text().catch(() => '')
-      throw new Error(`Caddy /load 失败 (HTTP ${res.status}): ${bodyText || res.statusText}`)
+      const rawBody = await res.text().catch(() => '')
+      const sanitized = rawBody.replace(/[\r\n]+/g, ' ').trim().slice(0, 200)
+      throw new Error(`Caddy /load 失败 (HTTP ${res.status}): ${sanitized || res.statusText}`)
     }
 
     syncState = {
@@ -94,22 +111,24 @@ export async function getCaddyStatus(
   fetchImpl: FetchFn = globalThis.fetch,
 ): Promise<CaddyStatusDTO> {
   const settings = await getGlobalSettings()
-  const adminUrl = settings.caddyAdminUrl.replace(/\/+$/, '')
-
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 2000)
+  let adminUrl = settings.caddyAdminUrl.replace(/\/+$/, '')
   let connected = false
 
   try {
-    const res = await fetchImpl(`${adminUrl}/config/`, {
-      method: 'GET',
-      signal: controller.signal,
-    })
-    connected = res.ok
+    adminUrl = validateCaddyAdminUrl(adminUrl)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 2000)
+    try {
+      const res = await fetchImpl(`${adminUrl}/config/`, {
+        method: 'GET',
+        signal: controller.signal,
+      })
+      connected = res.ok
+    } finally {
+      clearTimeout(timer)
+    }
   } catch {
     connected = false
-  } finally {
-    clearTimeout(timer)
   }
 
   syncState.connected = connected

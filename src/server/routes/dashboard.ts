@@ -1,7 +1,7 @@
 import { desc } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { formatFqdn } from '@/lib/format'
-import type { DashboardOverviewDTO } from '@/lib/schemas'
+import { ApplyUpdateSchema, type DashboardOverviewDTO } from '@/lib/schemas'
 import { requireAuth, type AuthEnv } from '@/server/auth/middleware'
 import {
   auditLogs,
@@ -143,9 +143,13 @@ dashboardRoutes.get('/system/update', async (c) => {
 })
 
 dashboardRoutes.post('/system/update/apply', async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { ghProxy?: string }
+  const rawBody = await c.req.json().catch(() => ({}))
+  const parsed = ApplyUpdateSchema.safeParse(rawBody)
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, 400)
+  }
   try {
-    const res = await performSelfUpdate({ ghProxy: body.ghProxy })
+    const res = await performSelfUpdate({ ghProxy: parsed.data.ghProxy })
     const user = c.get('user')
     await recordAuditLog({
       actor: user.username,

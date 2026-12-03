@@ -3,9 +3,32 @@ import { Hono } from 'hono'
 import { ChangePasswordSchema, SetupAdminSchema } from '@/lib/schemas'
 import { getAuth } from '@/server/auth/auth'
 import { extractSessionFromContext, requireAuth, type AuthEnv } from '@/server/auth/middleware'
+import { getConfig } from '@/server/config'
 import { getDb, recordAuditLog, saveGlobalSettings, user } from '@/server/db'
+import { constantTimeStringEqual, createIpRateLimiter } from '@/server/security'
 
 export const authRoutes = new Hono<AuthEnv>()
+
+const loginRateLimiter = createIpRateLimiter({
+  windowMs: 60_000,
+  max: 15,
+  keyPrefix: 'auth-signin',
+})
+
+export function resetAuthRateLimitForTests(): void {
+  loginRateLimiter.reset()
+}
+
+let setupInProgress = false
+
+// Apply real-TCP-IP rate limiting to sign-in endpoints (immune to X-Forwarded-For spoofing)
+authRoutes.use('/sign-in/*', async (c, next) => {
+  if (process.env.VITEST === 'true' && c.req.header('x-test-enable-rate-limit') !== 'true') {
+    await next()
+    return
+  }
+  return loginRateLimiter.middleware(c, next)
+})
 
 // Dashboard-specific status endpoint returning initialized + current Better Auth session
 authRoutes.get('/me', async (c) => {
@@ -33,8 +56,12 @@ authRoutes.get('/me', async (c) => {
   })
 })
 
-// First-run single-admin setup wizard backed by Better Auth signUpEmail
+// First-run single-admin setup wizard backed by Better Auth signUpEmail (guarded against TOCTOU races)
 authRoutes.post('/setup', async (c) => {
+  if (setupInProgress) {
+    return c.json({ error: '正在执行系统初始化，请勿重复提交' }, 409)
+  }
+
   const db = getDb()
   const [{ total }] = await db.select({ total: count() }).from(user)
   if (total > 0) {
@@ -47,65 +74,84 @@ authRoutes.post('/setup', async (c) => {
     return c.json({ error: parsed.error.issues[0]?.message || '参数校验失败' }, 400)
   }
 
-  const { username, password, acmeEmail, defaultHttpPort, defaultHttpsPort } = parsed.data
-  const email = acmeEmail && acmeEmail.trim().length > 0 ? acmeEmail.trim() : `${username}@dashboard.local`
-
-  const auth = getAuth()
-  const signUpResp = await auth.api.signUpEmail({
-    body: {
-      name: username,
-      username,
-      email,
-      password,
-    },
-    headers: c.req.raw.headers,
-    asResponse: true,
-  })
-
-  if (!signUpResp.ok) {
-    const errBody = (await signUpResp.json().catch(() => null)) as { message?: string } | null
-    return c.json({ error: errBody?.message || '初始化管理员失败' }, signUpResp.status as 400)
+  const cfg = getConfig()
+  if (cfg.setupToken) {
+    const providedToken = (parsed.data.setupToken || c.req.header('x-setup-token') || '').trim()
+    if (!providedToken || !constantTimeStringEqual(providedToken, cfg.setupToken)) {
+      return c.json({ error: '初始化令牌 (SETUP_TOKEN) 无效或缺失' }, 403)
+    }
   }
 
-  const created = (await signUpResp.json()) as {
-    user: { id: string; username?: string; name: string; role?: string }
-  }
+  setupInProgress = true
+  try {
+    const [{ total: recheckTotal }] = await db.select({ total: count() }).from(user)
+    if (recheckTotal > 0) {
+      return c.json({ error: '系统已完成初始化，禁止重复创建初始管理员' }, 409)
+    }
 
-  const settingsPatch: Record<string, unknown> = {}
-  if (acmeEmail !== undefined) settingsPatch.acmeEmail = acmeEmail
-  if (defaultHttpPort !== undefined) settingsPatch.defaultHttpPort = defaultHttpPort
-  if (defaultHttpsPort !== undefined) settingsPatch.defaultHttpsPort = defaultHttpsPort
-  if (Object.keys(settingsPatch).length > 0) {
-    await saveGlobalSettings(settingsPatch)
-  }
+    const { username, password, acmeEmail, defaultHttpPort, defaultHttpsPort } = parsed.data
+    const email =
+      acmeEmail && acmeEmail.trim().length > 0 ? acmeEmail.trim() : `${username}@dashboard.local`
 
-  await recordAuditLog({
-    actor: username,
-    action: 'auth.setup',
-    targetType: 'user',
-    targetId: created.user.id,
-    detail: `初始化管理员账号 ${username} (Better Auth)`,
-  })
-
-  // Forward Better Auth session Set-Cookie headers cleanly to the client
-  const outHeaders = new Headers({ 'Content-Type': 'application/json; charset=utf-8' })
-  const cookies = signUpResp.headers.getSetCookie?.() ?? []
-  for (const cookie of cookies) {
-    outHeaders.append('Set-Cookie', cookie)
-  }
-
-  return new Response(
-    JSON.stringify({
-      initialized: true,
-      authenticated: true,
-      user: {
-        id: created.user.id,
-        username: created.user.username || created.user.name,
-        role: created.user.role || 'admin',
+    const auth = getAuth()
+    const signUpResp = await auth.api.signUpEmail({
+      body: {
+        name: username,
+        username,
+        email,
+        password,
       },
-    }),
-    { status: 201, headers: outHeaders },
-  )
+      headers: c.req.raw.headers,
+      asResponse: true,
+    })
+
+    if (!signUpResp.ok) {
+      const errBody = (await signUpResp.json().catch(() => null)) as { message?: string } | null
+      return c.json({ error: errBody?.message || '初始化管理员失败' }, signUpResp.status as 400)
+    }
+
+    const created = (await signUpResp.json()) as {
+      user: { id: string; username?: string; name: string; role?: string }
+    }
+
+    const settingsPatch: Record<string, unknown> = {}
+    if (acmeEmail !== undefined) settingsPatch.acmeEmail = acmeEmail
+    if (defaultHttpPort !== undefined) settingsPatch.defaultHttpPort = defaultHttpPort
+    if (defaultHttpsPort !== undefined) settingsPatch.defaultHttpsPort = defaultHttpsPort
+    if (Object.keys(settingsPatch).length > 0) {
+      await saveGlobalSettings(settingsPatch)
+    }
+
+    await recordAuditLog({
+      actor: username,
+      action: 'auth.setup',
+      targetType: 'user',
+      targetId: created.user.id,
+      detail: `初始化管理员账号 ${username} (Better Auth)`,
+    })
+
+    // Forward Better Auth session Set-Cookie headers cleanly to the client
+    const outHeaders = new Headers({ 'Content-Type': 'application/json; charset=utf-8' })
+    const cookies = signUpResp.headers.getSetCookie?.() ?? []
+    for (const cookie of cookies) {
+      outHeaders.append('Set-Cookie', cookie)
+    }
+
+    return new Response(
+      JSON.stringify({
+        initialized: true,
+        authenticated: true,
+        user: {
+          id: created.user.id,
+          username: created.user.username || created.user.name,
+          role: created.user.role || 'admin',
+        },
+      }),
+      { status: 201, headers: outHeaders },
+    )
+  } finally {
+    setupInProgress = false
+  }
 })
 
 // Audit-logged password change wrapper using Better Auth's native changePassword API
@@ -143,14 +189,9 @@ authRoutes.post('/change-password', requireAuth, async (c) => {
   return c.json({ ok: true })
 })
 
-// Lock down Better Auth's public sign-up endpoints once the admin account exists
-authRoutes.all('/sign-up/*', async (c, next) => {
-  const db = getDb()
-  const [{ total }] = await db.select({ total: count() }).from(user)
-  if (total > 0) {
-    return c.json({ error: '系统已完成初始化，已禁止公开注册' }, 403)
-  }
-  await next()
+// Always disable public Better Auth sign-up endpoints; initialization must go through /api/auth/setup
+authRoutes.all('/sign-up/*', (c) => {
+  return c.json({ error: '公开注册接口已禁用，请通过初始化向导完成管理员配置' }, 403)
 })
 
 // Delegate all standard Better Auth routes (/sign-in/username, /sign-in/email, /sign-out, /get-session, /list-sessions, ...)

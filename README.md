@@ -158,8 +158,12 @@ pnpm start
 | `CADDY_ADMIN_URL` | `http://127.0.0.1:2019` | Caddy Admin API 地址 |
 | `CADDY_CERTS_DIR` | 同 `DATA_DIR/certs` | 当 Caddy 运行在独立容器且证书挂载路径不同时指定 |
 | `ACME_CHALLENGE_UPSTREAM` | `127.0.0.1:9659` | Caddy 转发 `/.well-known/acme-challenge/*` 的目标地址 |
-| `APP_SECRET` | 自动生成 | 加密 DNS 凭据与 Better Auth 签名的主密钥 |
+| `APP_SECRET` | 自动生成 | 32 位以上主密钥，经 HKDF 派生用于加密凭据与签名会话 |
 | `COOKIE_SECURE` | `false` | 控制面板本身经 HTTPS 访问时设为 `true` |
+| `TRUST_PROXY` | `false` | 仅当面板位于可信反向代理后且代理覆写 `X-Forwarded-*` 头时设为 `true` |
+| `ALLOW_REMOTE_CADDY_ADMIN` | `false` | 允许连接非回环地址的 Caddy Admin API（始终禁止 `0.0.0.0` / `::`） |
+| `SETUP_TOKEN` | 留空 | 可选：首次部署初始化 `/api/auth/setup` 时要求校验的一次性令牌 |
+| `TRUSTED_ORIGINS` | 留空 | 可选：额外允许的 Origin 列表（逗号分隔，如 `https://panel.example.com`） |
 
 ---
 

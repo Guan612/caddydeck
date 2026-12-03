@@ -1,11 +1,16 @@
 import crypto from 'node:crypto'
-import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { eq } from 'drizzle-orm'
 import { drizzle, type SqliteRemoteDatabase } from 'drizzle-orm/sqlite-proxy'
-import type { GlobalSettings } from '@/lib/schemas'
+import { maskSecret } from '@/lib/format'
+import type {
+  GlobalSettings,
+  GlobalSettingsDTO,
+  UpdateGlobalSettingsInput,
+} from '@/lib/schemas'
 import { getConfig } from '../config'
+import { decryptJson, encryptJson, ensureSecureDir, ensureSecureFile } from './crypto'
 import { runDatabaseMigrations } from './migrations'
 import * as schema from './schema'
 
@@ -78,15 +83,19 @@ export function getDb(): AppDb {
   if (drizzleDb) return drizzleDb
 
   const cfg = getConfig()
-  fs.mkdirSync(path.dirname(cfg.dbPath), { recursive: true })
-  fs.mkdirSync(cfg.certsDir, { recursive: true })
-  fs.mkdirSync(cfg.acmeDir, { recursive: true })
+  ensureSecureDir(path.dirname(cfg.dbPath))
+  ensureSecureDir(cfg.certsDir)
+  ensureSecureDir(cfg.acmeDir)
 
   const sqlite = new DatabaseSync(cfg.dbPath)
   sqlite.exec('PRAGMA journal_mode = WAL;')
   sqlite.exec('PRAGMA foreign_keys = ON;')
   sqlite.exec('PRAGMA busy_timeout = 5000;')
   runDatabaseMigrations(sqlite, cfg.dbPath)
+
+  ensureSecureFile(cfg.dbPath)
+  ensureSecureFile(`${cfg.dbPath}-wal`)
+  ensureSecureFile(`${cfg.dbPath}-shm`)
 
   rawSqlite = sqlite
   drizzleDb = drizzle(
@@ -135,6 +144,20 @@ export function getDefaultGlobalSettings(): GlobalSettings {
   }
 }
 
+interface StoredGlobalSettings extends Omit<GlobalSettings, 'zerosslEabHmacKey'> {
+  zerosslEabHmacKeyEncrypted?: string
+}
+
+export function toPublicGlobalSettingsDTO(settings: GlobalSettings): GlobalSettingsDTO {
+  const { zerosslEabHmacKey, ...rest } = settings
+  const trimmed = (zerosslEabHmacKey || '').trim()
+  return {
+    ...rest,
+    hasZerosslEabHmacKey: trimmed.length > 0,
+    zerosslEabHmacKeyMasked: trimmed ? maskSecret(trimmed) : '',
+  }
+}
+
 export async function getGlobalSettings(): Promise<GlobalSettings> {
   const db = getDb()
   const rows = await db
@@ -147,28 +170,62 @@ export async function getGlobalSettings(): Promise<GlobalSettings> {
   if (rows.length === 0) return defaults
 
   try {
-    const parsed = JSON.parse(rows[0].valueJson) as Partial<GlobalSettings>
-    return { ...defaults, ...parsed }
+    const parsed = JSON.parse(rows[0].valueJson) as Partial<StoredGlobalSettings>
+    let decryptedHmac = ''
+    if (parsed.zerosslEabHmacKeyEncrypted) {
+      try {
+        decryptedHmac = decryptJson<{ value: string }>(parsed.zerosslEabHmacKeyEncrypted).value
+      } catch {
+        decryptedHmac = ''
+      }
+    }
+    const { zerosslEabHmacKeyEncrypted: _ignored, ...rest } = parsed
+    return { ...defaults, ...rest, zerosslEabHmacKey: decryptedHmac }
   } catch {
     return defaults
   }
 }
 
-export async function saveGlobalSettings(partial: Partial<GlobalSettings>): Promise<GlobalSettings> {
+export async function saveGlobalSettings(
+  partial: UpdateGlobalSettingsInput,
+): Promise<GlobalSettings> {
   const db = getDb()
-  const merged = { ...(await getGlobalSettings()), ...partial }
+  const current = await getGlobalSettings()
+  const { clearZerosslEabHmacKey, zerosslEabHmacKey, ...restPatch } = partial
+
+  let nextHmacKey = current.zerosslEabHmacKey
+  if (clearZerosslEabHmacKey) {
+    nextHmacKey = ''
+  } else if (typeof zerosslEabHmacKey === 'string' && zerosslEabHmacKey.trim().length > 0) {
+    nextHmacKey = zerosslEabHmacKey.trim()
+  }
+
+  const merged: GlobalSettings = {
+    ...current,
+    ...restPatch,
+    zerosslEabHmacKey: nextHmacKey,
+  }
+
+  const { zerosslEabHmacKey: secretValue, ...plainFields } = merged
+  const stored: StoredGlobalSettings = {
+    ...plainFields,
+    ...(secretValue
+      ? { zerosslEabHmacKeyEncrypted: encryptJson({ value: secretValue }) }
+      : {}),
+  }
+
   const now = nowIso()
   await db
     .insert(schema.settings)
     .values({
       key: DEFAULT_SETTINGS_KEY,
-      valueJson: JSON.stringify(merged),
+      valueJson: JSON.stringify(stored),
       updatedAt: now,
     })
     .onConflictDoUpdate({
       target: schema.settings.key,
       set: {
-        valueJson: JSON.stringify(merged),
+        valueJson: JSON.stringify(stored),
         updatedAt: now,
       },
     })

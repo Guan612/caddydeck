@@ -31,7 +31,11 @@ COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
-RUN mkdir -p /app/data/certs /app/data/acme
+RUN mkdir -p /app/data/certs /app/data/acme \
+  && chown -R node:node /app/data \
+  && chmod 0700 /app/data /app/data/certs /app/data/acme
+
+USER node
 
 EXPOSE 9659
 

@@ -30,7 +30,9 @@ services:
       CADDY_CERTS_DIR: /data/certs
       ACME_CHALLENGE_UPSTREAM: 127.0.0.1:9659
       COOKIE_SECURE: "false"
-      # 可选：固定主密钥（不填则自动生成并持久化在 ./data/.secret.key）
+      TRUST_PROXY: "false"
+      # 可选：固定 32+ 字符主密钥（不填则自动生成并持久化在 ./data/.secret.key）
       # APP_SECRET: "replace-with-your-random-hex-secret"
+    # 注意：dashboard 容器已切换为非 root 用户 (node, UID 1000)，宿主机 ./data 需确保 UID 1000 可写
     volumes:
       - ./data:/app/data

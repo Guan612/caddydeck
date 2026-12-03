@@ -126,6 +126,7 @@ export const SetupAdminSchema = z.object({
   acmeEmail: z.union([z.literal(''), z.string().email('邮箱格式不正确')]).optional(),
   defaultHttpPort: z.number().int().min(1).max(65535).optional(),
   defaultHttpsPort: z.number().int().min(1).max(65535).optional(),
+  setupToken: z.string().trim().max(256).optional(),
 })
 
 export const LoginSchema = z.object({
@@ -152,21 +153,48 @@ export const CaProviderSchema = z.enum([
 ])
 export type CaProvider = z.infer<typeof CaProviderSchema>
 
+export const CaddyAdminUrlSchema = z
+  .string()
+  .trim()
+  .url('请输入合法的 Caddy Admin URL')
+  .refine((val) => {
+    try {
+      const u = new URL(val)
+      return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password
+    } catch {
+      return false
+    }
+  }, 'Caddy Admin URL 仅支持不含认证信息的 http:// 或 https:// 地址')
+
 export const GlobalSettingsSchema = z.object({
   defaultHttpPort: z.number().int().min(1).max(65535),
   defaultHttpsPort: z.number().int().min(1).max(65535),
   enableHttpListener: z.boolean(),
-  caddyAdminUrl: z.string().url('请输入合法的 Caddy Admin URL'),
+  caddyAdminUrl: CaddyAdminUrlSchema,
   acmeEmail: z.union([z.literal(''), z.string().email('邮箱格式不正确')]),
   acmeDefaultCa: CaProviderSchema,
   acmeRenewBeforeDays: z.number().int().min(1).max(60),
   acmeDnsPropagationTimeoutSec: z.number().int().min(15).max(600),
   acmeDnsPropagationDelaySec: z.number().int().min(0).max(120),
-  zerosslEabKid: z.string().optional().default(''),
-  zerosslEabHmacKey: z.string().optional().default(''),
+  zerosslEabKid: z.string().max(256).optional().default(''),
+  zerosslEabHmacKey: z.string().max(512).optional().default(''),
   ddnsDefaultIntervalSec: z.number().int().min(60).max(86400),
 })
 export type GlobalSettings = z.infer<typeof GlobalSettingsSchema>
+
+export const UpdateGlobalSettingsSchema = GlobalSettingsSchema.partial().extend({
+  clearZerosslEabHmacKey: z.boolean().optional(),
+})
+export type UpdateGlobalSettingsInput = z.infer<typeof UpdateGlobalSettingsSchema>
+
+export interface GlobalSettingsDTO extends Omit<GlobalSettings, 'zerosslEabHmacKey'> {
+  hasZerosslEabHmacKey: boolean
+  zerosslEabHmacKeyMasked: string
+}
+
+export const ApplyUpdateSchema = z.object({
+  ghProxy: z.string().trim().max(512).optional(),
+})
 
 // ===== DDNS =====
 export const DdnsRecordTypeSchema = z.enum(['A', 'AAAA'])
@@ -276,8 +304,8 @@ export const CreateCertificateSchema = z
 
 export const UploadCertificateSchema = z.object({
   name: z.string().trim().min(1, '请输入证书名称').max(100),
-  certPem: z.string().min(50, '请粘贴完整的 PEM 证书内容'),
-  keyPem: z.string().min(50, '请粘贴完整的 PEM 私钥内容'),
+  certPem: z.string().min(50, '请粘贴完整的 PEM 证书内容').max(65536, 'PEM 证书内容超过大小限制 (64KB)'),
+  keyPem: z.string().min(50, '请粘贴完整的 PEM 私钥内容').max(65536, 'PEM 私钥内容超过大小限制 (64KB)'),
 })
 
 export const UpdateCertificateSchema = z.object({
@@ -337,24 +365,80 @@ export const ProxyUpstreamSchema = z
     }
   }, '上游地址格式无效，例如 http://127.0.0.1:8080 或 192.168.1.10:8080')
 
+const FORBIDDEN_HEADER_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
+const VALID_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const BCRYPT_HASH_RE = /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/
+
+function isValidIpv4(ip: string): boolean {
+  const parts = ip.split('.')
+  if (parts.length !== 4) return false
+  return parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255)
+}
+
+function isValidIpv6(ip: string): boolean {
+  if (!ip.includes(':') || /[^0-9a-fA-F:]/.test(ip)) return false
+  const doubleColons = ip.split('::')
+  if (doubleColons.length > 2) return false
+  const groups = doubleColons.flatMap((side) => (side === '' ? [] : side.split(':')))
+  if (groups.some((g) => g.length === 0 || g.length > 4)) return false
+  return doubleColons.length === 2 ? groups.length < 8 : groups.length === 8
+}
+
+export function isValidIpOrCidr(value: string): boolean {
+  const slashIdx = value.indexOf('/')
+  const ipPart = slashIdx === -1 ? value : value.slice(0, slashIdx)
+  const prefixPart = slashIdx === -1 ? null : value.slice(slashIdx + 1)
+
+  if (prefixPart !== null && !/^(0|[1-9]\d{0,2})$/.test(prefixPart)) {
+    return false
+  }
+  const prefix = prefixPart === null ? null : Number(prefixPart)
+
+  if (isValidIpv4(ipPart)) {
+    return prefix === null || (prefix >= 0 && prefix <= 32)
+  }
+  if (isValidIpv6(ipPart)) {
+    return prefix === null || (prefix >= 0 && prefix <= 128)
+  }
+  return false
+}
+
 export const BasicAuthUserInputSchema = z.object({
-  username: z.string().trim().min(1, '用户名不能为空').max(64),
-  password: z.string().optional(), // blank when keeping existing hash on update
-  passwordHash: z.string().optional(),
+  username: z
+    .string()
+    .trim()
+    .min(1, '用户名不能为空')
+    .max(64)
+    .refine((v) => !v.includes(':') && !/[\r\n]/.test(v), '用户名不能包含冒号或换行符'),
+  password: z.string().max(128).optional(), // blank when keeping existing hash on update
+  passwordHash: z
+    .string()
+    .regex(BCRYPT_HASH_RE, '无效的 bcrypt 密码哈希格式')
+    .optional(),
 })
 
 export const CustomHeaderSchema = z.object({
   direction: z.enum(['request', 'response']).default('request'),
-  name: z.string().trim().min(1).max(100),
-  value: z.string().max(1000),
+  name: z
+    .string()
+    .trim()
+    .min(1, 'Header 名称不能为空')
+    .max(100)
+    .regex(VALID_HEADER_NAME_RE, 'Header 名称包含非法字符')
+    .refine((v) => !FORBIDDEN_HEADER_NAMES.has(v.toLowerCase()), '禁止使用保留字段作为 Header 名称'),
+  value: z
+    .string()
+    .max(1000)
+    .refine((v) => !/[\r\n\0]/.test(v), 'Header 值不能包含换行符或空字符'),
 })
 
 export const IpCidrSchema = z
   .string()
   .trim()
   .min(2)
-  .regex(
-    /^([0-9a-fA-F:.]+)(\/\d{1,3})?$/,
+  .max(64)
+  .refine(
+    isValidIpOrCidr,
     '请输入有效的 IPv4/IPv6 地址或 CIDR 网段，例如 192.168.1.0/24',
   )
 

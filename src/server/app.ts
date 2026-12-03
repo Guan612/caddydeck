@@ -8,16 +8,21 @@ import { domainRoutes } from './routes/domains'
 import { providerRoutes } from './routes/providers'
 import { proxyRoutes } from './routes/proxies'
 import { settingsRoutes } from './routes/settings'
+import { csrfProtectionMiddleware, securityHeadersMiddleware } from './security'
 import { getHttp01ChallengeResponse } from './services/acme.service'
 import { getAppVersion } from './services/update.service'
 
 export function createHonoApp() {
   const app = new Hono()
 
+  app.use('*', securityHeadersMiddleware)
+  app.use('/api/*', csrfProtectionMiddleware)
+
   app.onError((err, c) => {
     console.error('[API Error]', err)
+    const exposeDetails = process.env.VITEST === 'true' || process.env.NODE_ENV === 'development'
     return c.json(
-      { error: err instanceof Error ? err.message : '服务器内部错误' },
+      { error: exposeDetails && err instanceof Error ? err.message : '服务器内部错误' },
       500,
     )
   })

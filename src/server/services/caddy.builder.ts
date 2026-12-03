@@ -2,6 +2,7 @@ import path from 'node:path'
 import { domainMatchesPattern } from '@/lib/format'
 import type { GlobalSettings } from '@/lib/schemas'
 import type { CertificateRecord, ProxyHostRecord } from '@/server/db'
+import { validateCaddyAdminUrl } from '@/server/security'
 
 export interface CaddyBuilderInput {
   settings: GlobalSettings
@@ -32,7 +33,8 @@ function toPosixCertPath(storedPath: string, localCertsDir: string, caddyCertsDi
 
 function extractAdminListen(caddyAdminUrl: string): string {
   try {
-    const u = new URL(caddyAdminUrl)
+    const validated = validateCaddyAdminUrl(caddyAdminUrl)
+    const u = new URL(validated)
     return `${u.hostname}:${u.port || '2019'}`
   } catch {
     return '127.0.0.1:2019'

@@ -22,7 +22,11 @@ import {
   useUpdateSettings,
 } from '@/hooks/api'
 import { formatDateTime } from '@/lib/format'
-import { GlobalSettingsSchema, type GlobalSettings } from '@/lib/schemas'
+import {
+  GlobalSettingsSchema,
+  type GlobalSettings,
+  type GlobalSettingsDTO,
+} from '@/lib/schemas'
 
 export const Route = createFileRoute('/_app/settings')({
   component: SettingsPage,
@@ -32,6 +36,15 @@ const GlobalSettingsFormSchema = GlobalSettingsSchema.extend({
   zerosslEabKid: z.string(),
   zerosslEabHmacKey: z.string(),
 })
+
+function isSafeHttpsUrl(url: string | null | undefined): url is string {
+  if (!url) return false
+  try {
+    return new URL(url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
 
 const ChangePasswordFormSchema = z
   .object({
@@ -45,23 +58,38 @@ const ChangePasswordFormSchema = z
   })
 
 function GlobalSettingsForm(props: {
-  initial: GlobalSettings
+  initial: GlobalSettingsDTO
   onToast: (msg: string, kind?: 'success' | 'error') => void
 }) {
   const updateSettings = useUpdateSettings()
+  const [clearHmacKey, setClearHmacKey] = useState(false)
 
   const form = useForm({
     defaultValues: {
-      ...props.initial,
+      defaultHttpPort: props.initial.defaultHttpPort,
+      defaultHttpsPort: props.initial.defaultHttpsPort,
+      enableHttpListener: props.initial.enableHttpListener,
+      caddyAdminUrl: props.initial.caddyAdminUrl,
+      acmeEmail: props.initial.acmeEmail,
+      acmeDefaultCa: props.initial.acmeDefaultCa,
+      acmeRenewBeforeDays: props.initial.acmeRenewBeforeDays,
+      acmeDnsPropagationTimeoutSec: props.initial.acmeDnsPropagationTimeoutSec,
+      acmeDnsPropagationDelaySec: props.initial.acmeDnsPropagationDelaySec,
+      ddnsDefaultIntervalSec: props.initial.ddnsDefaultIntervalSec,
       zerosslEabKid: props.initial.zerosslEabKid ?? '',
-      zerosslEabHmacKey: props.initial.zerosslEabHmacKey ?? '',
+      zerosslEabHmacKey: '',
     },
     validators: {
       onSubmit: GlobalSettingsFormSchema,
     },
     onSubmit: async ({ value }) => {
       try {
-        const res = await updateSettings.mutateAsync(value)
+        const res = await updateSettings.mutateAsync({
+          ...value,
+          zerosslEabHmacKey: value.zerosslEabHmacKey.trim() || undefined,
+          clearZerosslEabHmacKey: clearHmacKey || undefined,
+        })
+        setClearHmacKey(false)
         if (res.caddySync.ok) {
           props.onToast('设置已保存并同步到 Caddy')
         } else {
@@ -304,13 +332,45 @@ function GlobalSettingsForm(props: {
             </form.Field>
             <form.Field name="zerosslEabHmacKey">
               {(field) => (
-                <Field label="ZeroSSL EAB HMAC Key">
-                  <input
-                    className={fieldInputClass()}
-                    value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    autoComplete="off"
-                  />
+                <Field
+                  label="ZeroSSL EAB HMAC Key"
+                  hint={
+                    props.initial.hasZerosslEabHmacKey
+                      ? `已加密保存 (${props.initial.zerosslEabHmacKeyMasked})，留空则保持不变`
+                      : '仅 ZeroSSL 需要，将使用 AES-256-GCM 加密存储'
+                  }
+                >
+                  <div className="space-y-1.5">
+                    <input
+                      type="password"
+                      className={fieldInputClass()}
+                      value={field.state.value}
+                      onChange={(e) => {
+                        field.handleChange(e.target.value)
+                        if (e.target.value.trim()) setClearHmacKey(false)
+                      }}
+                      placeholder={
+                        props.initial.hasZerosslEabHmacKey
+                          ? '留空保留当前密钥，或输入新密钥覆盖'
+                          : '请输入 ZeroSSL EAB HMAC Key'
+                      }
+                      autoComplete="new-password"
+                    />
+                    {props.initial.hasZerosslEabHmacKey ? (
+                      <label className="flex cursor-pointer items-center gap-1.5 text-xs text-base-content/65">
+                        <input
+                          type="checkbox"
+                          className="checkbox checkbox-xs"
+                          checked={clearHmacKey}
+                          onChange={(e) => {
+                            setClearHmacKey(e.target.checked)
+                            if (e.target.checked) field.handleChange('')
+                          }}
+                        />
+                        清空已保存的 HMAC Key
+                      </label>
+                    ) : null}
+                  </div>
                 </Field>
               )}
             </form.Field>
@@ -640,11 +700,11 @@ function SystemUpdateSection(props: {
                 </button>
               ) : null}
 
-              {info.releaseUrl ? (
+              {isSafeHttpsUrl(info.releaseUrl) ? (
                 <a
                   href={info.releaseUrl}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="btn btn-ghost btn-sm gap-1.5"
                 >
                   <ExternalLink size={14} />

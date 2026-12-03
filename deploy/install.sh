@@ -16,6 +16,7 @@
 set -euo pipefail
 
 APP_NAME="ddns-proxy-dashboard"
+APP_USER="caddydeck"
 APP_DIR="/opt/${APP_NAME}"
 DATA_DIR="/var/lib/${APP_NAME}"
 ETC_DIR="/etc/${APP_NAME}"
@@ -37,6 +38,7 @@ fi
 
 command -v tar >/dev/null 2>&1 || die "缺少 tar，请先安装 tar"
 command -v systemctl >/dev/null 2>&1 || die "缺少 systemd，不支持当前系统"
+command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum，无法验证二进制完整性"
 
 if command -v curl >/dev/null 2>&1; then
   DOWNLOADER="curl"
@@ -46,14 +48,35 @@ else
   die "缺少 curl 或 wget，请先安装其中之一"
 fi
 
+if [[ -n "$GH_PROXY" && ! "$GH_PROXY" =~ ^https://[^[:space:]?#]+$ ]]; then
+  die "GH_PROXY 必须是合法的 https:// 地址且不包含查询参数或锚点"
+fi
+
 download_file() {
   local url="$1"
   local output="$2"
   if [[ "$DOWNLOADER" == "curl" ]]; then
-    curl -fL --retry 3 --connect-timeout 15 -o "$output" "$url"
+    curl -fL --proto '=https' --tlsv1.2 --retry 3 --connect-timeout 15 -o "$output" "$url"
   else
-    wget -q --tries=3 --timeout=15 -O "$output" "$url"
+    wget -q --https-only --tries=3 --timeout=15 -O "$output" "$url"
   fi
+}
+
+verify_sha256() {
+  local file_path="$1"
+  local sums_file="$2"
+  local asset_name="$3"
+  local expected
+  expected="$(awk -v name="$asset_name" '{ f=$2; sub(/^\*/, "", f); if (f == name) { print tolower($1); exit } }' "$sums_file")"
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    die "校验文件中未找到 ${asset_name} 的有效 SHA256 摘要，已中止安装"
+  fi
+  local actual
+  actual="$(sha256sum "$file_path" | awk '{print tolower($1)}')"
+  if [[ "$actual" != "$expected" ]]; then
+    die "${asset_name} SHA256 校验失败 (期望 ${expected}，实际 ${actual})，已中止安装"
+  fi
+  log "SHA256 完整性校验通过: ${asset_name}"
 }
 
 with_gh_proxy() {
@@ -72,12 +95,21 @@ case "$ARCH" in
   *) die "不支持的 CPU 架构: $ARCH（仅支持 x86_64 / arm64）" ;;
 esac
 
+# 创建低权限系统运行用户（面板控制面不以 root 运行）
+if ! id -u "$APP_USER" >/dev/null 2>&1; then
+  log "创建系统运行用户: ${APP_USER}"
+  useradd --system --no-create-home --shell /usr/sbin/nologin "$APP_USER" 2>/dev/null \
+    || useradd -r -M -s /sbin/nologin "$APP_USER"
+fi
+
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
 mkdir -p "${APP_DIR}/bin" "$DATA_DIR/certs" "$DATA_DIR/acme" "$ETC_DIR"
+chown -R "${APP_USER}:${APP_USER}" "$APP_DIR" "$DATA_DIR"
+chmod 0700 "$DATA_DIR" "$DATA_DIR/certs" "$DATA_DIR/acme"
 
 # ---------- 1. 安装 / 升级面板单文件二进制 ----------
 LOCAL_BINARY="${1:-}"
@@ -91,28 +123,41 @@ if [[ -z "$LOCAL_BINARY" && -n "$SCRIPT_DIR" ]]; then
 fi
 
 TMP_BIN="$(mktemp "${APP_DIR}/bin/.${APP_NAME}.tmp.XXXXXX")"
-trap 'rm -f "$TMP_BIN" "${CADDY_BIN}.tgz"' EXIT
+TMP_SUMS="$(mktemp "/tmp/.${APP_NAME}.sha256.XXXXXX")"
+TMP_CADDY_SUMS="$(mktemp "/tmp/.caddy.sha256.XXXXXX")"
+trap 'rm -f "$TMP_BIN" "$TMP_SUMS" "$TMP_CADDY_SUMS" "${CADDY_BIN}.tgz"' EXIT
 
 if [[ -n "$LOCAL_BINARY" && -f "$LOCAL_BINARY" ]]; then
   log "使用本地二进制安装 (${DASHBOARD_ARCH}): ${LOCAL_BINARY}"
   cp "$LOCAL_BINARY" "$TMP_BIN"
 else
+  ASSET_NAME="${APP_NAME}-${DASHBOARD_ARCH}"
   if [[ -n "${DASHBOARD_DOWNLOAD_URL:-}" ]]; then
     BIN_URL="$DASHBOARD_DOWNLOAD_URL"
+    SHA_URL="${DASHBOARD_SHA256_URL:-}"
   else
     if [[ "$VERSION" == "latest" ]]; then
-      RAW_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/${APP_NAME}-${DASHBOARD_ARCH}"
+      RAW_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/${ASSET_NAME}"
+      SHA_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/SHA256SUMS.txt"
     else
-      RAW_URL="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${APP_NAME}-${DASHBOARD_ARCH}"
+      RAW_URL="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/${ASSET_NAME}"
+      SHA_URL="https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/SHA256SUMS.txt"
     fi
     BIN_URL="$(with_gh_proxy "$RAW_URL")"
   fi
 
   log "下载面板二进制 (${DASHBOARD_ARCH}): ${BIN_URL}"
   download_file "$BIN_URL" "$TMP_BIN" || die "下载面板二进制失败，请检查网络或配置 GH_PROXY 加速地址"
+
+  if [[ -n "$SHA_URL" ]]; then
+    log "从 GitHub 官方获取 SHA256SUMS.txt 并校验完整性..."
+    download_file "$SHA_URL" "$TMP_SUMS" || die "无法从 GitHub 官方获取 SHA256SUMS.txt，为防止镜像投毒已中止安装"
+    verify_sha256 "$TMP_BIN" "$TMP_SUMS" "$ASSET_NAME"
+  fi
 fi
 
 chmod 0755 "$TMP_BIN"
+chown "${APP_USER}:${APP_USER}" "$TMP_BIN"
 # 若为升级安装，先停止旧进程再原子替换二进制（完整保留数据库与证书）
 if systemctl is-active --quiet "${APP_NAME}.service" 2>/dev/null; then
   log "检测到旧版本正在运行，执行平滑升级..."
@@ -126,26 +171,15 @@ if [[ -x "$CADDY_BIN" ]] && "$CADDY_BIN" version >/dev/null 2>&1; then
 else
   log "下载官方 Caddy v${CADDY_VERSION} (${CADDY_ARCH}) 静态二进制..."
   TARBALL="${CADDY_BIN}.tgz"
-  CADDY_OK="no"
+  CADDY_ASSET="caddy_${CADDY_VERSION}_linux_${CADDY_ARCH}.tar.gz"
+  CADDY_GH_URL="$(with_gh_proxy "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/${CADDY_ASSET}")"
+  CADDY_SUMS_URL="https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_checksums.txt"
 
-  CADDY_GH_URL="$(with_gh_proxy "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_${CADDY_ARCH}.tar.gz")"
-  if download_file "$CADDY_GH_URL" "$TARBALL" 2>/dev/null; then
-    if tar -xzf "$TARBALL" -C "$(dirname "$CADDY_BIN")" caddy 2>/dev/null; then
-      CADDY_OK="yes"
-    fi
-  fi
-
-  if [[ "$CADDY_OK" != "yes" ]]; then
-    log "GitHub 下载失败，回退 caddyserver.com 官方直链..."
-    if download_file \
-      "https://caddyserver.com/api/download?os=linux&arch=${CADDY_ARCH}&p=github.com%2Fcaddyserver%2Fcaddy%2Fv2@v${CADDY_VERSION}" \
-      "$CADDY_BIN" 2>/dev/null; then
-      CADDY_OK="yes"
-    fi
-  fi
-
+  download_file "$CADDY_GH_URL" "$TARBALL" || die "Caddy 下载失败，请检查服务器网络或设置 GH_PROXY 后重试"
+  download_file "$CADDY_SUMS_URL" "$TMP_CADDY_SUMS" || die "无法从官方获取 Caddy 校验文件，已中止安装"
+  verify_sha256 "$TARBALL" "$TMP_CADDY_SUMS" "$CADDY_ASSET"
+  tar -xzf "$TARBALL" -C "$(dirname "$CADDY_BIN")" caddy || die "Caddy 解压失败"
   rm -f "$TARBALL"
-  [[ "$CADDY_OK" == "yes" ]] || die "Caddy 下载失败，请检查服务器网络或设置 GH_PROXY 后重试"
   chmod 0755 "$CADDY_BIN"
   log "Caddy 安装完成: $("$CADDY_BIN" version | head -n 1)"
 fi
@@ -175,11 +209,15 @@ DATA_DIR=${DATA_DIR}
 CADDY_ADMIN_URL=http://127.0.0.1:2019
 ACME_CHALLENGE_UPSTREAM=127.0.0.1:${DASHBOARD_PORT}
 COOKIE_SECURE=false
+TRUST_PROXY=false
 NODE_OPTIONS=--max-old-space-size=256
 EOF
-  chmod 600 "$ETC_DIR/dashboard.env"
+  chown "root:${APP_USER}" "$ETC_DIR/dashboard.env"
+  chmod 640 "$ETC_DIR/dashboard.env"
 else
   log "保留已有环境配置: ${ETC_DIR}/dashboard.env"
+  chown "root:${APP_USER}" "$ETC_DIR/dashboard.env"
+  chmod 640 "$ETC_DIR/dashboard.env"
   ACTUAL_PORT="$(grep -E '^PORT=' "$ETC_DIR/dashboard.env" | tail -n 1 | cut -d= -f2 || true)"
   [[ -n "$ACTUAL_PORT" ]] && DASHBOARD_PORT="$ACTUAL_PORT"
 fi
@@ -214,12 +252,20 @@ Wants=network-online.target caddy-dashboard.service
 
 [Service]
 Type=simple
+User=${APP_USER}
+Group=${APP_USER}
 WorkingDirectory=${APP_DIR}
 EnvironmentFile=${ETC_DIR}/dashboard.env
 ExecStart=${BIN_PATH}
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=${DATA_DIR} ${APP_DIR}/bin
 
 [Install]
 WantedBy=multi-user.target

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { ensureSecureFile } from './crypto'
 import {
   BUNDLED_DRIZZLE_MIGRATIONS,
   type BundledDrizzleMigration,
@@ -16,6 +17,7 @@ function backupDatabaseBeforeMigration(dbPath: string, appliedCount: number): st
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   const backupPath = path.join(dir, `${base}.bak-m${appliedCount}-${stamp}`)
   fs.copyFileSync(dbPath, backupPath)
+  ensureSecureFile(backupPath)
 
   // Keep only the 5 most recent migration backups
   const backups = fs

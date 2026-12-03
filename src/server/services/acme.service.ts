@@ -17,6 +17,7 @@ import {
   nowIso,
   type CertificateRecord,
 } from '@/server/db'
+import { ensureSecureDir, ensureSecureFile } from '@/server/db/crypto'
 import { getDnsProviderAdapterById } from '@/server/providers/dns'
 import { syncCaddyConfig } from './caddy.service'
 
@@ -103,7 +104,7 @@ export function writeCertFilesAtomically(
 ): { certPath: string; keyPath: string } {
   const cfg = getConfig()
   const dir = path.join(cfg.certsDir, certId)
-  fs.mkdirSync(dir, { recursive: true })
+  ensureSecureDir(dir)
 
   const certPath = path.join(dir, 'fullchain.pem')
   const keyPath = path.join(dir, 'privkey.pem')
@@ -114,12 +115,7 @@ export function writeCertFilesAtomically(
   fs.writeFileSync(tmpKey, keyPem.trim() + '\n', { mode: 0o600 })
   fs.renameSync(tmpCert, certPath)
   fs.renameSync(tmpKey, keyPath)
-
-  try {
-    fs.chmodSync(keyPath, 0o600)
-  } catch {
-    // ignore chmod failures on Windows
-  }
+  ensureSecureFile(keyPath)
 
   return { certPath, keyPath }
 }
@@ -201,13 +197,15 @@ function getAcmeDirectoryUrl(ca: CaProvider): string {
 
 async function getOrCreateAccountKey(ca: CaProvider): Promise<Buffer> {
   const cfg = getConfig()
-  fs.mkdirSync(cfg.acmeDir, { recursive: true })
+  ensureSecureDir(cfg.acmeDir)
   const keyPath = path.join(cfg.acmeDir, `${ca}-account.key`)
   if (fs.existsSync(keyPath)) {
+    ensureSecureFile(keyPath)
     return fs.readFileSync(keyPath)
   }
   const key = await acme.crypto.createPrivateKey()
   fs.writeFileSync(keyPath, key, { mode: 0o600 })
+  ensureSecureFile(keyPath)
   return key
 }
 

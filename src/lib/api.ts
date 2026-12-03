@@ -2,12 +2,15 @@ export async function apiRequest<T>(
   path: string,
   options: { method?: string; body?: unknown } = {},
 ): Promise<T> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  }
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
   const res = await fetch(path, {
     method: options.method ?? 'GET',
-    headers:
-      options.body !== undefined
-        ? { 'Content-Type': 'application/json' }
-        : undefined,
+    headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     credentials: 'same-origin',
   })

@@ -3,16 +3,13 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { username } from 'better-auth/plugins'
 import { getConfig } from '@/server/config'
 import { account, getDb, session, user, verification } from '@/server/db'
-import { getMasterSecret } from '@/server/db/crypto'
+import { getAuthSecret } from '@/server/db/crypto'
+import { resolveExpectedRequestOrigin } from '@/server/security'
 
 function createBetterAuthInstance() {
   const cfg = getConfig()
   const db = getDb()
-  const secret = getMasterSecret().toString('hex')
-  const explicitTrusted = (process.env.TRUSTED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean)
+  const secret = getAuthSecret()
 
   return betterAuth({
     secret,
@@ -47,33 +44,26 @@ function createBetterAuthInstance() {
       expiresIn: 60 * 60 * 24 * 7, // 7 days
       updateAge: 60 * 60 * 24, // refresh daily
     },
+    // Rate limiting is enforced in Hono using real TCP socket IP (immune to X-Forwarded-For spoofing)
     rateLimit: {
-      enabled: process.env.VITEST !== 'true',
-      window: 60,
-      max: 20,
+      enabled: false,
     },
     advanced: {
       useSecureCookies: cfg.cookieSecure,
+      ipAddress: {
+        ipAddressHeaders: cfg.trustProxy ? ['x-forwarded-for', 'x-real-ip'] : [],
+      },
     },
     trustedOrigins: (request) => {
       const origins = new Set<string>([
         `http://127.0.0.1:${cfg.port}`,
         `http://localhost:${cfg.port}`,
-        ...explicitTrusted,
+        ...cfg.trustedOrigins,
       ])
       if (request) {
-        const origin = request.headers.get('origin')
-        const host = request.headers.get('x-forwarded-host') || request.headers.get('host')
-        if (origin && host) {
-          try {
-            const parsedOrigin = new URL(origin)
-            // Allow same-host origins automatically so self-hosted LAN IP / custom domain works out of the box
-            if (parsedOrigin.host.toLowerCase() === host.toLowerCase()) {
-              origins.add(parsedOrigin.origin)
-            }
-          } catch {
-            // ignore malformed origin
-          }
+        const expected = resolveExpectedRequestOrigin(request)
+        if (expected) {
+          origins.add(expected)
         }
       }
       return Array.from(origins)

@@ -3,4 +3,9 @@ import { createAuthClient } from 'better-auth/react'
 
 export const authClient = createAuthClient({
   plugins: [usernameClient()],
+  fetchOptions: {
+    headers: {
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  },
 })

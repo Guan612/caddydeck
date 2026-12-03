@@ -4,11 +4,30 @@ import path from 'node:path'
 import sea from 'node:sea'
 import type { UpdateCheckDTO } from '@/lib/schemas'
 import type { FetchFn } from '@/server/providers/dns/types'
+import { validateGhProxyUrl } from '@/server/security'
 
 declare const __APP_VERSION__: string | undefined
 
 const DEFAULT_REPO = 'Guan612/caddydeck'
 const CACHE_TTL_MS = 5 * 60 * 1000
+const MAX_BINARY_SIZE_BYTES = 200 * 1024 * 1024 // 200 MB
+const GITHUB_ALLOWED_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+])
+
+function isTrustedGithubHttpsUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return (
+      parsed.protocol === 'https:' &&
+      GITHUB_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())
+    )
+  } catch {
+    return false
+  }
+}
 
 export function getAppVersion(): string {
   if (typeof __APP_VERSION__ === 'string' && __APP_VERSION__) {
@@ -23,7 +42,7 @@ export function getAppVersion(): string {
   } catch {
     // ignore
   }
-  return '1.1.0'
+  return '1.3.0'
 }
 
 export function getUpdateRepo(): string {
@@ -66,9 +85,9 @@ export function resolveBinaryAssetName(
 }
 
 function applyGhProxy(url: string, ghProxy?: string): string {
-  const prefix = (ghProxy ?? process.env.GH_PROXY ?? '').trim()
-  if (!prefix) return url
-  return `${prefix.replace(/\/+$/, '')}/${url}`
+  const validatedPrefix = validateGhProxyUrl(ghProxy ?? process.env.GH_PROXY)
+  if (!validatedPrefix) return url
+  return `${validatedPrefix}/${url}`
 }
 
 interface GithubReleasePayload {
@@ -82,7 +101,11 @@ interface GithubReleasePayload {
   }>
 }
 
-let cachedResult: { at: number; data: UpdateCheckDTO } | null = null
+interface InternalUpdateCheck extends UpdateCheckDTO {
+  sha256SumsUrl?: string | null
+}
+
+let cachedResult: { at: number; data: InternalUpdateCheck } | null = null
 let updateInProgress = false
 
 export function resetUpdateCacheForTests(): void {
@@ -93,6 +116,15 @@ export async function checkForUpdate(options: {
   force?: boolean
   fetchImpl?: FetchFn
 } = {}): Promise<UpdateCheckDTO> {
+  const res = await checkForUpdateInternal(options)
+  const { sha256SumsUrl: _ignored, ...dto } = res
+  return dto
+}
+
+async function checkForUpdateInternal(options: {
+  force?: boolean
+  fetchImpl?: FetchFn
+} = {}): Promise<InternalUpdateCheck> {
   const currentVersion = getAppVersion()
   const repo = getUpdateRepo()
   const assetName = resolveBinaryAssetName()
@@ -125,21 +157,39 @@ export async function checkForUpdate(options: {
     const latestRaw = release.tag_name || ''
     const latestVersion = latestRaw ? normalizeVersion(latestRaw) : null
     const hasUpdate = latestVersion ? compareSemver(latestVersion, currentVersion) > 0 : false
-    const matchedAsset = assetName
-      ? (release.assets ?? []).find((a) => a.name === assetName)
-      : undefined
+    const assets = release.assets ?? []
+    const matchedAsset = assetName ? assets.find((a) => a.name === assetName) : undefined
+    const shaAsset = assets.find((a) => a.name === 'SHA256SUMS.txt')
 
-    const data: UpdateCheckDTO = {
+    const assetUrl =
+      matchedAsset?.browser_download_url && isTrustedGithubHttpsUrl(matchedAsset.browser_download_url)
+        ? matchedAsset.browser_download_url
+        : null
+
+    const sha256SumsUrl =
+      shaAsset?.browser_download_url && isTrustedGithubHttpsUrl(shaAsset.browser_download_url)
+        ? shaAsset.browser_download_url
+        : assetUrl && assetName
+          ? assetUrl.replace(assetName, 'SHA256SUMS.txt')
+          : null
+
+    const releaseUrl =
+      release.html_url && isTrustedGithubHttpsUrl(release.html_url)
+        ? release.html_url
+        : `https://github.com/${repo}/releases`
+
+    const data: InternalUpdateCheck = {
       currentVersion,
       latestVersion,
       hasUpdate,
       repo,
-      releaseUrl: release.html_url || `https://github.com/${repo}/releases`,
+      releaseUrl,
       releaseNotes: (release.body || '').trim(),
       publishedAt: release.published_at || null,
       assetName,
-      assetUrl: matchedAsset?.browser_download_url ?? null,
-      canSelfUpdate: canSelfUpdate && Boolean(matchedAsset?.browser_download_url),
+      assetUrl,
+      sha256SumsUrl,
+      canSelfUpdate: canSelfUpdate && Boolean(assetUrl && sha256SumsUrl),
       checkedAt: new Date(now).toISOString(),
       error: null,
     }
@@ -157,12 +207,44 @@ export async function checkForUpdate(options: {
       publishedAt: null,
       assetName,
       assetUrl: null,
+      sha256SumsUrl: null,
       canSelfUpdate: false,
       checkedAt: new Date(now).toISOString(),
       error: errMsg,
     }
   } finally {
     clearTimeout(timer)
+  }
+}
+
+export async function verifyAndExtractSha256(
+  sha256SumsText: string,
+  assetName: string,
+  binBuf: Buffer,
+): Promise<void> {
+  const line = sha256SumsText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => {
+      if (!l) return false
+      const parts = l.split(/\s+/)
+      if (parts.length < 2) return false
+      const file = parts[parts.length - 1].replace(/^\*/, '')
+      return file === assetName
+    })
+
+  if (!line) {
+    throw new Error(`SHA256SUMS.txt 中未找到目标文件 ${assetName} 的校验摘要，已中止升级`)
+  }
+
+  const expectedHash = line.split(/\s+/)[0].toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
+    throw new Error('SHA256SUMS.txt 中的校验摘要格式无效，已中止升级')
+  }
+
+  const actualHash = crypto.createHash('sha256').update(binBuf).digest('hex')
+  if (actualHash !== expectedHash) {
+    throw new Error(`SHA256 校验不匹配，已中止升级 (期望 ${expectedHash.slice(0, 12)}…)`)
   }
 }
 
@@ -174,15 +256,21 @@ export async function performSelfUpdate(options: {
     throw new Error('正在执行在线升级，请稍候')
   }
 
-  const info = await checkForUpdate({ force: true, fetchImpl: options.fetchImpl })
+  // Validate ghProxy upfront before touching network or disk
+  validateGhProxyUrl(options.ghProxy ?? process.env.GH_PROXY)
+
+  const info = await checkForUpdateInternal({ force: true, fetchImpl: options.fetchImpl })
   if (info.error || !info.latestVersion) {
     throw new Error(info.error || '未能获取最新版本信息')
   }
   if (!info.hasUpdate) {
     throw new Error(`当前已是最新版本 (v${info.currentVersion})`)
   }
-  if (!info.canSelfUpdate || !info.assetUrl || !info.assetName) {
+  if (!info.canSelfUpdate || !info.assetUrl || !info.assetName || !info.sha256SumsUrl) {
     throw new Error('当前运行模式不支持内置二进制自更新，请使用 Docker 或安装脚本升级')
+  }
+  if (!isTrustedGithubHttpsUrl(info.assetUrl) || !isTrustedGithubHttpsUrl(info.sha256SumsUrl)) {
+    throw new Error('发布资产地址未通过来源校验，已中止升级')
   }
 
   const execPath = process.execPath
@@ -192,16 +280,50 @@ export async function performSelfUpdate(options: {
 
   updateInProgress = true
   try {
-    // 1. Download new binary
-    const downloadUrl = applyGhProxy(info.assetUrl, options.ghProxy)
-    const binRes = await fetchImpl(downloadUrl, {
-      method: 'GET',
-      headers: { 'User-Agent': `CaddyDeck/${info.currentVersion}` },
-    })
-    if (!binRes.ok) {
-      throw new Error(`下载新版本二进制失败 (HTTP ${binRes.status})`)
+    // 1. Fetch official SHA256SUMS.txt directly from GitHub (never via untrusted ghProxy; fail-closed)
+    const shaController = new AbortController()
+    const shaTimer = setTimeout(() => shaController.abort(), 15_000)
+    let shaText: string
+    try {
+      const shaRes = await fetchImpl(info.sha256SumsUrl, {
+        method: 'GET',
+        signal: shaController.signal,
+        headers: { 'User-Agent': `CaddyDeck/${info.currentVersion}` },
+      })
+      if (!shaRes.ok) {
+        throw new Error(`无法从 GitHub 官方获取 SHA256SUMS.txt (HTTP ${shaRes.status})，已中止升级`)
+      }
+      shaText = await shaRes.text()
+    } finally {
+      clearTimeout(shaTimer)
     }
-    const binBuf = Buffer.from(await binRes.arrayBuffer())
+
+    // 2. Download new binary (optionally via validated HTTPS ghProxy)
+    const downloadUrl = applyGhProxy(info.assetUrl, options.ghProxy)
+    const binController = new AbortController()
+    const binTimer = setTimeout(() => binController.abort(), 120_000)
+    let binBuf: Buffer
+    try {
+      const binRes = await fetchImpl(downloadUrl, {
+        method: 'GET',
+        signal: binController.signal,
+        headers: { 'User-Agent': `CaddyDeck/${info.currentVersion}` },
+      })
+      if (!binRes.ok) {
+        throw new Error(`下载新版本二进制失败 (HTTP ${binRes.status})`)
+      }
+      const declaredLength = Number(binRes.headers.get('content-length') || '0')
+      if (declaredLength > MAX_BINARY_SIZE_BYTES) {
+        throw new Error('下载文件体积超出安全上限，已中止升级')
+      }
+      binBuf = Buffer.from(await binRes.arrayBuffer())
+    } finally {
+      clearTimeout(binTimer)
+    }
+
+    if (binBuf.length > MAX_BINARY_SIZE_BYTES) {
+      throw new Error('下载文件体积超出安全上限，已中止升级')
+    }
 
     // Verify Linux ELF magic bytes (\x7fELF)
     if (
@@ -214,42 +336,15 @@ export async function performSelfUpdate(options: {
       throw new Error('下载的文件不是有效的 Linux ELF 可执行程序，已中止升级')
     }
 
-    // 2. Verify SHA256 if SHA256SUMS.txt exists in the same release
-    const shaUrl = applyGhProxy(
-      info.assetUrl.replace(info.assetName, 'SHA256SUMS.txt'),
-      options.ghProxy,
-    )
-    try {
-      const shaRes = await fetchImpl(shaUrl, {
-        method: 'GET',
-        headers: { 'User-Agent': `CaddyDeck/${info.currentVersion}` },
-      })
-      if (shaRes.ok) {
-        const text = await shaRes.text()
-        const line = text
-          .split('\n')
-          .find((l) => l.trim().endsWith(info.assetName!))
-        if (line) {
-          const expectedHash = line.trim().split(/\s+/)[0].toLowerCase()
-          const actualHash = crypto.createHash('sha256').update(binBuf).digest('hex')
-          if (expectedHash.length === 64 && actualHash !== expectedHash) {
-            throw new Error(`SHA256 校验不匹配，已中止升级 (期望 ${expectedHash.slice(0, 12)}…)`)
-          }
-        }
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.includes('SHA256 校验不匹配')) {
-        throw err
-      }
-      // If SHA256SUMS.txt fetch failed transiently, continue because ELF check already passed
-    }
+    // 3. Strictly verify SHA256 against official GitHub SHA256SUMS.txt (fail-closed)
+    await verifyAndExtractSha256(shaText, info.assetName, binBuf)
 
-    // 3. Write temp file and atomically replace running executable (Linux rename avoids ETXTBSY)
+    // 4. Write temp file and atomically replace running executable (Linux rename avoids ETXTBSY)
     fs.writeFileSync(tmpPath, binBuf, { mode: 0o755 })
     fs.chmodSync(tmpPath, 0o755)
     fs.renameSync(tmpPath, execPath)
 
-    // 4. Schedule clean exit so systemd Restart=always boots the new binary immediately
+    // 5. Schedule clean exit so systemd Restart=always boots the new binary immediately
     setTimeout(() => {
       process.exit(0)
     }, 800)

@@ -6,6 +6,7 @@ import { createHonoApp } from './app'
 import { ensureBackgroundServicesStarted } from './bootstrap'
 import { getConfig } from './config'
 import { serveDualStack } from './listener'
+import { securityHeadersMiddleware } from './security'
 
 const MIME_TYPES: Record<string, string> = {
   '.js': 'application/javascript; charset=utf-8',
@@ -39,6 +40,7 @@ export function startSeaServer(
   ensureBackgroundServicesStarted()
 
   const rootApp = new Hono()
+  rootApp.use('*', securityHeadersMiddleware)
   const apiApp = createHonoApp()
 
   rootApp.all('/api/*', (c) => apiApp.fetch(c.req.raw))
@@ -65,8 +67,13 @@ export function startSeaServer(
       }
     } else if (fallbackClientDir) {
       const safeRel = pathname.replace(/^\/+/, '')
-      const fullPath = path.resolve(fallbackClientDir, safeRel)
-      if (fullPath.startsWith(path.resolve(fallbackClientDir)) && fs.existsSync(fullPath)) {
+      const resolvedBase = path.resolve(fallbackClientDir)
+      const fullPath = path.resolve(resolvedBase, safeRel)
+      if (
+        fullPath.startsWith(`${resolvedBase}${path.sep}`) &&
+        fs.existsSync(fullPath) &&
+        fs.statSync(fullPath).isFile()
+      ) {
         const buf = fs.readFileSync(fullPath)
         return new Response(buf, {
           status: 200,

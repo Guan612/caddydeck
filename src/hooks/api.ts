@@ -8,11 +8,12 @@ import type {
   DdnsLogDTO,
   DdnsRuleDTO,
   DnsProviderDTO,
-  GlobalSettings,
+  GlobalSettingsDTO,
   ManagedDomainDTO,
   NetworkInterfaceDTO,
   ProxyHostDTO,
   UpdateCheckDTO,
+  UpdateGlobalSettingsInput,
   AuditLogDTO,
 } from '../lib/schemas'
 import { apiRequest } from '../lib/api'
@@ -391,15 +392,15 @@ export function useCaddyReload() {
 export function useSettings() {
   return useQuery({
     queryKey: ['settings'],
-    queryFn: () => apiRequest<{ settings: GlobalSettings }>('/api/settings'),
+    queryFn: () => apiRequest<{ settings: GlobalSettingsDTO }>('/api/settings'),
   })
 }
 
 export function useUpdateSettings() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: Partial<GlobalSettings>) =>
-      apiRequest<{ settings: GlobalSettings; caddySync: { ok: boolean; error: string | null } }>(
+    mutationFn: (body: UpdateGlobalSettingsInput) =>
+      apiRequest<{ settings: GlobalSettingsDTO; caddySync: { ok: boolean; error: string | null } }>(
         '/api/settings',
         { method: 'PUT', body },
       ),
