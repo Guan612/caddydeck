@@ -4,6 +4,7 @@ import sea from 'node:sea'
 import { Hono } from 'hono'
 import { createHonoApp } from './app'
 import { ensureBackgroundServicesStarted } from './bootstrap'
+import { isCliInvocation, runCliAndExit } from './cli'
 import { getConfig } from './config'
 import { serveDualStack } from './listener'
 import { securityHeadersMiddleware } from './security'
@@ -36,6 +37,11 @@ export function startSeaServer(
   tanstackHandler: TanStackFetchHandler,
   fallbackClientDir?: string,
 ): void {
+  if (isCliInvocation()) {
+    void runCliAndExit()
+    return
+  }
+
   const cfg = getConfig()
   ensureBackgroundServicesStarted()
 

@@ -5,7 +5,6 @@ import { createFileRoute } from '@tanstack/react-router'
 import { AlertTriangle, Pencil, Play, Plus, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import {
-  ConfirmModal,
   Field,
   Modal,
   extractFieldError,
@@ -109,6 +108,8 @@ function DdnsFormModal(props: {
       onSubmit: DdnsFormSchema,
     },
     onSubmit: async ({ value }) => {
+      const selectedProvider = props.providers.find((p) => p.id === value.providerId)
+      const isCloudflare = selectedProvider?.type === 'cloudflare'
       const payload = {
         name: value.name.trim(),
         providerId: value.providerId,
@@ -118,7 +119,7 @@ function DdnsFormModal(props: {
         ipSource: value.ipSource,
         interfaceName: value.ipSource === 'interface' ? value.interfaceName : null,
         ttl: Number(value.ttl),
-        proxied: value.proxied,
+        proxied: isCloudflare ? value.proxied : false,
         intervalSec: Number(value.intervalSec),
         enabled: value.enabled,
       }
@@ -379,8 +380,12 @@ function DdnsFormModal(props: {
           </form.Subscribe>
         </div>
 
-        <form.Subscribe selector={(s) => s.values.ipSource}>
-          {(ipSource) => <IpSourceRow form={form} ipSource={ipSource} />}
+        <form.Subscribe
+          selector={(s) => ({ ipSource: s.values.ipSource, recordType: s.values.recordType })}
+        >
+          {({ ipSource, recordType }) => (
+            <IpSourceRow form={form} ipSource={ipSource} recordType={recordType} />
+          )}
         </form.Subscribe>
 
         <div className="grid grid-cols-2 gap-3">
@@ -426,34 +431,48 @@ function DdnsFormModal(props: {
           </form.Field>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 rounded-box border border-base-300 bg-base-200/60 p-3">
-          <form.Field name="proxied">
-            {(field) => (
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                <span>Cloudflare 小黄云代理</span>
-                <input
-                  type="checkbox"
-                  className={toggleClass}
-                  checked={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.checked)}
-                />
-              </label>
-            )}
-          </form.Field>
-          <form.Field name="enabled">
-            {(field) => (
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                <span>启用该规则</span>
-                <input
-                  type="checkbox"
-                  className={toggleClass}
-                  checked={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.checked)}
-                />
-              </label>
-            )}
-          </form.Field>
-        </div>
+        <form.Subscribe selector={(s) => s.values.providerId}>
+          {(providerId) => {
+            const isCloudflare =
+              props.providers.find((p) => p.id === providerId)?.type === 'cloudflare'
+            return (
+              <div
+                className={`grid gap-3 rounded-box border border-base-300 bg-base-200/60 p-3 ${
+                  isCloudflare ? 'grid-cols-2' : 'grid-cols-1'
+                }`}
+              >
+                {isCloudflare ? (
+                  <form.Field name="proxied">
+                    {(field) => (
+                      <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
+                        <span>Cloudflare 小黄云代理</span>
+                        <input
+                          type="checkbox"
+                          className={toggleClass}
+                          checked={field.state.value}
+                          onChange={(e) => field.handleChange(e.target.checked)}
+                        />
+                      </label>
+                    )}
+                  </form.Field>
+                ) : null}
+                <form.Field name="enabled">
+                  {(field) => (
+                    <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
+                      <span>启用该规则</span>
+                      <input
+                        type="checkbox"
+                        className={toggleClass}
+                        checked={field.state.value}
+                        onChange={(e) => field.handleChange(e.target.checked)}
+                      />
+                    </label>
+                  )}
+                </form.Field>
+              </div>
+            )
+          }}
+        </form.Subscribe>
       </form>
     </Modal>
   )
@@ -462,10 +481,12 @@ function DdnsFormModal(props: {
 function IpSourceRow({
   form,
   ipSource,
+  recordType,
 }: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   form: any
   ipSource: 'public_api' | 'interface'
+  recordType: 'A' | 'AAAA'
 }) {
   const { data: interfacesData } = useNetworkInterfaces(ipSource === 'interface')
 
@@ -507,11 +528,18 @@ function IpSourceRow({
                   onChange={(e) => field.handleChange(e.target.value)}
                 >
                   <option value="">请选择</option>
-                  {(interfacesData?.items ?? []).map((n) => (
-                    <option key={n.name} value={n.name}>
-                      {n.name} ({[...n.ipv4, ...n.ipv6].join(', ') || '无可用地址'})
-                    </option>
-                  ))}
+                  {(interfacesData?.items ?? []).map((n) => {
+                    const addrs = recordType === 'AAAA' ? n.ipv6 : n.ipv4
+                    const preview =
+                      addrs.length > 0
+                        ? addrs[0] + (addrs.length > 1 ? ` +${addrs.length - 1}` : '')
+                        : `无 ${recordType === 'AAAA' ? 'IPv6' : 'IPv4'} 地址`
+                    return (
+                      <option key={n.name} value={n.name}>
+                        {n.name} ({preview})
+                      </option>
+                    )
+                  })}
                 </select>
               </Field>
             )
@@ -533,6 +561,7 @@ function DdnsPage() {
     editing: null,
   })
   const [deleteTarget, setDeleteTarget] = useState<DdnsRuleDTO | null>(null)
+  const [deleteRemoteDns, setDeleteRemoteDns] = useState(true)
   const [logsRuleId, setLogsRuleId] = useState<string | null>(null)
 
   const { data: logsData } = useDdnsLogs(logsRuleId)
@@ -637,7 +666,8 @@ function DdnsPage() {
                       <div className="mt-0.5 flex items-center gap-1.5 text-xs text-base-content/60">
                         <span className="badge badge-ghost badge-xs">{rule.recordType}</span>
                         <span>TTL {rule.ttl}</span>
-                        {rule.proxied ? (
+                        {rule.proxied &&
+                        providerMap.get(rule.providerId)?.type === 'cloudflare' ? (
                           <span className="badge badge-warning badge-soft badge-xs">CF CDN</span>
                         ) : null}
                       </div>
@@ -694,7 +724,10 @@ function DdnsPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(rule)}
+                          onClick={() => {
+                            setDeleteRemoteDns(true)
+                            setDeleteTarget(rule)
+                          }}
                           title="删除"
                           className="btn btn-ghost btn-xs btn-square text-error/80 hover:text-error"
                         >
@@ -721,25 +754,79 @@ function DdnsPage() {
         />
       ) : null}
 
-      <ConfirmModal
+      <Modal
         open={deleteTarget !== null}
         title="删除 DDNS 规则"
-        message={`确定要删除规则「${deleteTarget?.name}」(${deleteTarget?.fqdn}) 吗？该操作会同时删除同步历史，且不会移除 DNS 服务商上已有的解析记录。`}
-        confirmText="删除"
-        danger
-        loading={deleteRule.isPending}
-        onCancel={() => setDeleteTarget(null)}
-        onConfirm={async () => {
-          if (!deleteTarget) return
-          try {
-            await deleteRule.mutateAsync(deleteTarget.id)
-            show('规则已删除')
-            setDeleteTarget(null)
-          } catch (err) {
-            show(err instanceof Error ? err.message : '删除失败', 'error')
-          }
+        onClose={() => {
+          if (!deleteRule.isPending) setDeleteTarget(null)
         }}
-      />
+        width="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deleteRule.isPending}
+              className="btn btn-ghost btn-sm"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={deleteRule.isPending}
+              className="btn btn-error btn-sm"
+              onClick={async () => {
+                if (!deleteTarget) return
+                try {
+                  const res = await deleteRule.mutateAsync({
+                    id: deleteTarget.id,
+                    deleteRemote: deleteRemoteDns,
+                  })
+                  if (!deleteRemoteDns) {
+                    show('规则已删除（已保留远端 DNS 记录）')
+                  } else if (res.skippedShared) {
+                    show('规则已删除（存在同记录的其他规则，已保留远端 DNS 记录）', 'info')
+                  } else if (res.remoteDeleted) {
+                    show(
+                      res.deletedCount > 0
+                        ? `规则已删除，并已同步删除远端 ${res.deletedCount} 条 ${deleteTarget.recordType} 解析记录`
+                        : '规则已删除（DNS 服务商上未找到对应解析记录）',
+                    )
+                  } else {
+                    show(
+                      `本地规则已删除，但远端 DNS 记录删除失败: ${res.remoteError ?? '未知错误'}`,
+                      'warning',
+                    )
+                  }
+                  setDeleteTarget(null)
+                } catch (err) {
+                  show(err instanceof Error ? err.message : '删除失败', 'error')
+                }
+              }}
+            >
+              {deleteRule.isPending ? <span className="loading loading-spinner loading-xs" /> : null}
+              {deleteRule.isPending ? '删除中…' : '确认删除'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm leading-relaxed text-base-content/80">
+          <p>
+            确定要删除规则「<span className="font-semibold">{deleteTarget?.name}</span>」(
+            <span className="font-mono text-primary">{deleteTarget?.fqdn}</span> ·{' '}
+            {deleteTarget?.recordType}) 吗？该操作会同时清除同步历史。
+          </p>
+          <label className="flex cursor-pointer items-center gap-2 rounded-box border border-base-300 bg-base-200/60 px-3 py-2.5 text-xs">
+            <input
+              type="checkbox"
+              className="checkbox checkbox-error checkbox-xs"
+              checked={deleteRemoteDns}
+              onChange={(e) => setDeleteRemoteDns(e.target.checked)}
+            />
+            <span>同时删除 DNS 服务商上对应的 {deleteTarget?.recordType} 解析记录</span>
+          </label>
+        </div>
+      </Modal>
 
       <Modal
         open={logsRuleId !== null}

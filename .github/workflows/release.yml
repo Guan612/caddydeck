@@ -47,8 +47,9 @@ jobs:
         run: |
           node scripts/build-binary.mjs --target=linux-x64
           node scripts/build-binary.mjs --target=linux-arm64
+          cp deploy/caddydeck.sh dist/release/caddydeck.sh
           cd dist/release
-          sha256sum ddns-proxy-dashboard-linux-* > SHA256SUMS.txt
+          sha256sum ddns-proxy-dashboard-linux-* caddydeck.sh > SHA256SUMS.txt
           ls -lh
 
       - name: Publish GitHub Release
@@ -59,6 +60,7 @@ jobs:
           files: |
             dist/release/ddns-proxy-dashboard-linux-x64
             dist/release/ddns-proxy-dashboard-linux-arm64
+            dist/release/caddydeck.sh
             dist/release/SHA256SUMS.txt
             deploy/install.sh
             deploy/uninstall.sh

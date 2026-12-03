@@ -307,4 +307,79 @@ describe('Tencent DNSPod provider', () => {
     expect(res.ok).toBe(false)
     expect(res.message).toContain('InvalidCredential')
   })
+
+  it('deletes matching A/AAAA records across Cloudflare, Aliyun, and DNSPod', async () => {
+    // 1. Cloudflare
+    const cfCalls: Array<{ method: string; url: string }> = []
+    const cfFetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      const s = String(url)
+      cfCalls.push({ method: init?.method ?? 'GET', url: s })
+      if (s.includes('/dns_records?')) {
+        return jsonResponse({
+          success: true,
+          result: [{ id: 'cf-rec-1', type: 'A', name: 'sub.example.com', content: '1.1.1.1', ttl: 300 }],
+        })
+      }
+      return jsonResponse({ success: true, result: { id: 'cf-rec-1' } })
+    })
+    const cf = new CloudflareDnsProvider(
+      { apiToken: 'cf-token-123', zoneId: 'zone-1' },
+      cfFetch as unknown as typeof globalThis.fetch,
+    )
+    const cfDel = await cf.deleteAddressRecord({ domain: 'example.com', subdomain: 'sub', type: 'A' })
+    expect(cfDel.deletedCount).toBe(1)
+    expect(cfCalls.some((c) => c.method === 'DELETE' && c.url.endsWith('/dns_records/cf-rec-1'))).toBe(true)
+
+    // 2. Aliyun
+    const aliActions: string[] = []
+    const aliFetch = vi.fn(async (url: string | URL) => {
+      const u = new URL(String(url))
+      const action = u.searchParams.get('Action') ?? ''
+      aliActions.push(action)
+      if (action === 'DescribeDomainRecords') {
+        return jsonResponse({
+          DomainRecords: {
+            Record: [
+              { RecordId: 'ali-1', RR: 'sub', Type: 'A', Value: '1.1.1.1', TTL: 600 },
+              { RecordId: 'ali-2', RR: 'sub2', Type: 'A', Value: '1.1.1.1', TTL: 600 },
+            ],
+          },
+        })
+      }
+      return jsonResponse({ RecordId: 'ali-1' })
+    })
+    const ali = new AliyunDnsProvider(
+      { accessKeyId: 'ak', accessKeySecret: 'sk' },
+      aliFetch as unknown as typeof globalThis.fetch,
+    )
+    const aliDel = await ali.deleteAddressRecord({ domain: 'example.com', subdomain: 'sub', type: 'A' })
+    expect(aliDel.deletedCount).toBe(1)
+    expect(aliActions).toContain('DeleteDomainRecord')
+
+    // 3. DNSPod
+    const dpActions: Array<{ action: string; body: Record<string, unknown> }> = []
+    const dpFetch = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>
+      const action = headers['X-TC-Action'] ?? ''
+      const body = JSON.parse(String(init?.body ?? '{}'))
+      dpActions.push({ action, body })
+      if (action === 'DescribeRecordList') {
+        return jsonResponse({
+          Response: {
+            RecordList: [{ RecordId: 99, Name: 'sub', Type: 'AAAA', Value: '2001:db8::1', Line: '默认', TTL: 600 }],
+          },
+        })
+      }
+      return jsonResponse({ Response: {} })
+    })
+    const dp = new DnspodDnsProvider(
+      { secretId: 'id', secretKey: 'key' },
+      dpFetch as unknown as typeof globalThis.fetch,
+    )
+    const dpDel = await dp.deleteAddressRecord({ domain: 'example.com', subdomain: 'sub', type: 'AAAA' })
+    expect(dpDel.deletedCount).toBe(1)
+    const dpDelCall = dpActions.find((c) => c.action === 'DeleteRecord')
+    expect(dpDelCall).toBeDefined()
+    expect(dpDelCall!.body.RecordId).toBe(99)
+  })
 })

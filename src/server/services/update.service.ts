@@ -9,7 +9,7 @@ import { validateGhProxyUrl } from '@/server/security'
 declare const __APP_VERSION__: string | undefined
 
 const DEFAULT_REPO = 'Guan612/caddydeck'
-const CACHE_TTL_MS = 5 * 60 * 1000
+const CACHE_TTL_MS = 30 * 60 * 1000
 const MAX_BINARY_SIZE_BYTES = 200 * 1024 * 1024 // 200 MB
 const GITHUB_ALLOWED_HOSTS = new Set([
   'github.com',
@@ -42,7 +42,7 @@ export function getAppVersion(): string {
   } catch {
     // ignore
   }
-  return '1.3.0'
+  return '1.4.0'
 }
 
 export function getUpdateRepo(): string {
@@ -105,11 +105,68 @@ interface InternalUpdateCheck extends UpdateCheckDTO {
   sha256SumsUrl?: string | null
 }
 
-let cachedResult: { at: number; data: InternalUpdateCheck } | null = null
+let cachedResult: { at: number; etag?: string | null; data: InternalUpdateCheck } | null = null
 let updateInProgress = false
 
 export function resetUpdateCacheForTests(): void {
   cachedResult = null
+}
+
+async function fetchLatestTagViaRedirect(
+  repo: string,
+  currentVersion: string,
+  fetchImpl: FetchFn,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const res = await fetchImpl(`https://github.com/${repo}/releases/latest`, {
+    method: 'HEAD',
+    redirect: 'manual',
+    signal,
+    headers: {
+      'User-Agent': `CaddyDeck/${currentVersion}`,
+    },
+  })
+
+  const location = res.headers.get('location') || res.url || ''
+  const match = location.match(/\/releases\/tag\/([^/?#]+)/i)
+  if (match?.[1]) {
+    return decodeURIComponent(match[1])
+  }
+  return null
+}
+
+function buildFallbackCheckFromTag(params: {
+  tagName: string
+  repo: string
+  currentVersion: string
+  assetName: string | null
+  canSelfUpdateBase: boolean
+  now: number
+}): InternalUpdateCheck {
+  const latestVersion = normalizeVersion(params.tagName)
+  const hasUpdate = latestVersion ? compareSemver(latestVersion, params.currentVersion) > 0 : false
+  const encodedTag = encodeURIComponent(params.tagName)
+  const releaseUrl = `https://github.com/${params.repo}/releases/tag/${encodedTag}`
+  const assetUrl = params.assetName
+    ? `https://github.com/${params.repo}/releases/download/${encodedTag}/${params.assetName}`
+    : null
+  const sha256SumsUrl = `https://github.com/${params.repo}/releases/download/${encodedTag}/SHA256SUMS.txt`
+
+  return {
+    currentVersion: params.currentVersion,
+    latestVersion,
+    hasUpdate,
+    repo: params.repo,
+    releaseUrl,
+    releaseNotes: '',
+    publishedAt: null,
+    assetName: params.assetName,
+    assetUrl,
+    sha256SumsUrl,
+    canSelfUpdate: params.canSelfUpdateBase && Boolean(assetUrl && sha256SumsUrl),
+    checkedAt: new Date(params.now).toISOString(),
+    error: null,
+  }
 }
 
 export async function checkForUpdate(options: {
@@ -140,16 +197,62 @@ async function checkForUpdateInternal(options: {
   const timer = setTimeout(() => controller.abort(), 10_000)
 
   try {
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': `CaddyDeck/${currentVersion}`,
+    }
+    const ghToken = process.env.GITHUB_TOKEN?.trim()
+    if (ghToken) {
+      headers.Authorization = `Bearer ${ghToken}`
+    }
+    if (cachedResult?.etag) {
+      headers['If-None-Match'] = cachedResult.etag
+    }
+
     const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
       method: 'GET',
       signal: controller.signal,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `CaddyDeck/${currentVersion}`,
-      },
+      headers,
     })
 
+    // 304 Not Modified does not count against GitHub API rate limits
+    if (res.status === 304 && cachedResult) {
+      const refreshed: InternalUpdateCheck = {
+        ...cachedResult.data,
+        checkedAt: new Date(now).toISOString(),
+        error: null,
+      }
+      cachedResult = { at: now, etag: cachedResult.etag, data: refreshed }
+      return refreshed
+    }
+
     if (!res.ok) {
+      // Fallback to github.com /releases/latest 302 redirect (not subject to 60/hr API rate limit)
+      if (res.status === 403 || res.status === 429) {
+        try {
+          const fallbackTag = await fetchLatestTagViaRedirect(
+            repo,
+            currentVersion,
+            fetchImpl,
+            controller.signal,
+          )
+          if (fallbackTag) {
+            const fallbackData = buildFallbackCheckFromTag({
+              tagName: fallbackTag,
+              repo,
+              currentVersion,
+              assetName,
+              canSelfUpdateBase: canSelfUpdate,
+              now,
+            })
+            cachedResult = { at: now, etag: cachedResult?.etag ?? null, data: fallbackData }
+            return fallbackData
+          }
+        } catch {
+          // Fall through to rate-limit friendly message below
+        }
+        throw new Error(`GitHub 接口请求过于频繁 (HTTP ${res.status})，请稍后再试`)
+      }
       throw new Error(`GitHub Releases 查询失败 (HTTP ${res.status})`)
     }
 
@@ -193,7 +296,7 @@ async function checkForUpdateInternal(options: {
       checkedAt: new Date(now).toISOString(),
       error: null,
     }
-    cachedResult = { at: now, data }
+    cachedResult = { at: now, etag: res.headers.get('etag'), data }
     return data
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err)

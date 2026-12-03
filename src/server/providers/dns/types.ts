@@ -14,6 +14,16 @@ export interface UpsertAddressResult {
   changed: boolean
 }
 
+export interface DeleteAddressParams {
+  domain: string
+  subdomain: string // '@', 'www', 'sub.a', '*'
+  type: 'A' | 'AAAA'
+}
+
+export interface DeleteAddressResult {
+  deletedCount: number
+}
+
 export interface CreateTxtParams {
   fqdn: string // e.g. _acme-challenge.example.com
   value: string
@@ -37,6 +47,7 @@ export interface DnsProviderAdapter {
   testConnection(): Promise<{ ok: boolean; message: string }>
   listDomains(): Promise<string[]>
   upsertAddressRecord(params: UpsertAddressParams): Promise<UpsertAddressResult>
+  deleteAddressRecord(params: DeleteAddressParams): Promise<DeleteAddressResult>
   createTxtRecord(params: CreateTxtParams): Promise<CreateTxtResult>
   deleteTxtRecord(params: DeleteTxtParams): Promise<void>
 }

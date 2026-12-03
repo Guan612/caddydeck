@@ -22,6 +22,7 @@ DATA_DIR="/var/lib/${APP_NAME}"
 ETC_DIR="/etc/${APP_NAME}"
 BIN_PATH="${APP_DIR}/bin/${APP_NAME}"
 CADDY_BIN="/usr/local/bin/caddy"
+CLI_BIN="/usr/local/bin/caddydeck"
 
 GITHUB_REPO="${GITHUB_REPO:-Guan612/caddydeck}"
 VERSION="${VERSION:-latest}"
@@ -142,9 +143,10 @@ if [[ -z "$LOCAL_BINARY" && -n "$SCRIPT_DIR" ]]; then
 fi
 
 TMP_BIN="$(mktemp "${APP_DIR}/bin/.${APP_NAME}.tmp.XXXXXX")"
+TMP_CLI="$(mktemp "/tmp/.caddydeck-cli.tmp.XXXXXX")"
 TMP_SUMS="$(mktemp "/tmp/.${APP_NAME}.sha256.XXXXXX")"
 TMP_CADDY_SUMS="$(mktemp "/tmp/.caddy.sha256.XXXXXX")"
-trap 'rm -f "$TMP_BIN" "$TMP_SUMS" "$TMP_CADDY_SUMS" "${CADDY_BIN}.tgz"' EXIT
+trap 'rm -f "$TMP_BIN" "$TMP_CLI" "$TMP_SUMS" "$TMP_CADDY_SUMS" "${CADDY_BIN}.tgz"' EXIT
 
 if [[ -n "$LOCAL_BINARY" && -f "$LOCAL_BINARY" ]]; then
   log "使用本地二进制安装 (${DASHBOARD_ARCH}): ${LOCAL_BINARY}"
@@ -183,6 +185,35 @@ if systemctl is-active --quiet "${APP_NAME}.service" 2>/dev/null; then
   systemctl stop "${APP_NAME}.service" || true
 fi
 mv -f "$TMP_BIN" "$BIN_PATH"
+
+# ---------- 1.5 安装 caddydeck 命令行管理工具 ----------
+if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/caddydeck.sh" ]]; then
+  cp "${SCRIPT_DIR}/caddydeck.sh" "$TMP_CLI"
+else
+  if [[ "$VERSION" == "latest" ]]; then
+    CLI_RELEASE_URL="$(with_gh_proxy "https://github.com/${GITHUB_REPO}/releases/latest/download/caddydeck.sh")"
+  else
+    CLI_RELEASE_URL="$(with_gh_proxy "https://github.com/${GITHUB_REPO}/releases/download/${VERSION}/caddydeck.sh")"
+  fi
+  CLI_RAW_URL="$(with_gh_proxy "https://raw.githubusercontent.com/${GITHUB_REPO}/main/deploy/caddydeck.sh")"
+
+  if download_file "$CLI_RELEASE_URL" "$TMP_CLI" 2>/dev/null; then
+    if [[ -s "$TMP_SUMS" ]] && grep -q 'caddydeck\.sh' "$TMP_SUMS"; then
+      verify_checksum "$TMP_CLI" "$TMP_SUMS" "caddydeck.sh"
+    fi
+  elif ! download_file "$CLI_RAW_URL" "$TMP_CLI" 2>/dev/null; then
+    log "警告: 未能下载 caddydeck CLI 工具，可稍后手动安装 deploy/caddydeck.sh"
+    rm -f "$TMP_CLI"
+  fi
+fi
+
+if [[ -s "$TMP_CLI" ]]; then
+  sed -i 's/\r$//' "$TMP_CLI"
+  chmod 0755 "$TMP_CLI"
+  chown root:root "$TMP_CLI"
+  mv -f "$TMP_CLI" "$CLI_BIN"
+  log "已安装命令行管理工具: ${CLI_BIN}（直接运行 caddydeck 打开管理菜单）"
+fi
 
 # ---------- 2. 安装官方 Caddy 静态二进制 ----------
 if [[ -x "$CADDY_BIN" ]] && "$CADDY_BIN" version >/dev/null 2>&1; then
@@ -331,6 +362,7 @@ else
 fi
 echo ""
 echo "面板地址:    http://${PRIMARY_IP}:${DASHBOARD_PORT}"
+echo "管理命令:    caddydeck (支持菜单/重置密码/查看状态/日志/升级)"
 echo "数据目录:    ${DATA_DIR}"
 echo "环境配置:    ${ETC_DIR}/dashboard.env"
 echo "面板日志:    journalctl -u ${APP_NAME} -f"

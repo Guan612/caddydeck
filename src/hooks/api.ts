@@ -182,7 +182,10 @@ export function useCreateDdnsRule() {
   return useMutation({
     mutationFn: (body: unknown) =>
       apiRequest<{ item: DdnsRuleDTO }>('/api/ddns', { method: 'POST', body }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['ddns'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['ddns'] })
+      qc.invalidateQueries({ queryKey: ['domains'] })
+    },
   })
 }
 
@@ -191,15 +194,33 @@ export function useUpdateDdnsRule() {
   return useMutation({
     mutationFn: ({ id, body }: { id: string; body: unknown }) =>
       apiRequest<{ item: DdnsRuleDTO }>(`/api/ddns/${id}`, { method: 'PATCH', body }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['ddns'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['ddns'] })
+      qc.invalidateQueries({ queryKey: ['domains'] })
+    },
   })
+}
+
+export interface DeleteDdnsRuleResponse {
+  ok: boolean
+  remoteDeleted: boolean
+  deletedCount: number
+  skippedShared: boolean
+  remoteError: string | null
 }
 
 export function useDeleteDdnsRule() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (id: string) => apiRequest<{ ok: boolean }>(`/api/ddns/${id}`, { method: 'DELETE' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['ddns'] }),
+    mutationFn: ({ id, deleteRemote = true }: { id: string; deleteRemote?: boolean }) =>
+      apiRequest<DeleteDdnsRuleResponse>(
+        `/api/ddns/${id}?deleteRemote=${deleteRemote ? 'true' : 'false'}`,
+        { method: 'DELETE' },
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['ddns'] })
+      qc.invalidateQueries({ queryKey: ['domains'] })
+    },
   })
 }
 

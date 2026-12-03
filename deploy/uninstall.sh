@@ -19,9 +19,9 @@ rm -f /etc/systemd/system/${APP_NAME}.service
 rm -f /etc/systemd/system/caddy-dashboard.service
 systemctl daemon-reload
 
-echo "==> 清理程序与 Caddy 二进制..."
+echo "==> 清理程序、CLI 工具与 Caddy 二进制..."
 rm -rf "$APP_DIR"
-rm -f "$CADDY_BIN"
+rm -f "$CADDY_BIN" /usr/local/bin/caddydeck
 
 echo ""
 echo "卸载完成。"

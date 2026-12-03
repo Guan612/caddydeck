@@ -49,7 +49,7 @@ describe('Semver comparison & GitHub release update check', () => {
     expect(info.releaseNotes).toContain('New features')
   })
 
-  it('gracefully reports network errors without throwing', async () => {
+  it('gracefully reports rate-limit 403 with retry hint when fallback also fails', async () => {
     resetUpdateCacheForTests()
     const mockFetch = async () => new Response('Rate limited', { status: 403 })
     const info = await checkForUpdate({
@@ -57,7 +57,33 @@ describe('Semver comparison & GitHub release update check', () => {
       fetchImpl: mockFetch as typeof globalThis.fetch,
     })
     expect(info.error).toContain('403')
+    expect(info.error).toContain('请稍后再试')
     expect(info.hasUpdate).toBe(false)
+  })
+
+  it('falls back to github.com releases/latest 302 redirect when API returns 403', async () => {
+    resetUpdateCacheForTests()
+    const mockFetch = async (url: string | URL) => {
+      const s = String(url)
+      if (s.includes('api.github.com')) {
+        return new Response('API rate limit exceeded', { status: 403 })
+      }
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: 'https://github.com/Guan612/caddydeck/releases/tag/v9.8.7',
+        },
+      })
+    }
+
+    const info = await checkForUpdate({
+      force: true,
+      fetchImpl: mockFetch as typeof globalThis.fetch,
+    })
+    expect(info.error).toBeNull()
+    expect(info.latestVersion).toBe('9.8.7')
+    expect(info.hasUpdate).toBe(true)
+    expect(info.releaseUrl).toBe('https://github.com/Guan612/caddydeck/releases/tag/v9.8.7')
   })
 })
 

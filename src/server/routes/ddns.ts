@@ -5,7 +5,12 @@ import { CreateDdnsRuleSchema, UpdateDdnsRuleSchema } from '@/lib/schemas'
 import { requireAuth, type AuthEnv } from '@/server/auth/middleware'
 import { ddnsRules, dnsProviders, getDb, newId, nowIso, recordAuditLog } from '@/server/db'
 import { ensureManagedDomainExists } from './domains'
-import { listDdnsLogsForRule, listDdnsRules, syncDdnsRule } from '@/server/services/ddns.service'
+import {
+  deleteDdnsRuleWithRemote,
+  listDdnsLogsForRule,
+  listDdnsRules,
+  syncDdnsRule,
+} from '@/server/services/ddns.service'
 
 export const ddnsRoutes = new Hono<AuthEnv>()
 ddnsRoutes.use('*', requireAuth)
@@ -24,7 +29,7 @@ ddnsRoutes.post('/', async (c) => {
 
   const db = getDb()
   const provider = await db
-    .select({ id: dnsProviders.id })
+    .select({ id: dnsProviders.id, type: dnsProviders.type })
     .from(dnsProviders)
     .where(eq(dnsProviders.id, parsed.data.providerId))
     .limit(1)
@@ -45,7 +50,7 @@ ddnsRoutes.post('/', async (c) => {
     ipSource: parsed.data.ipSource,
     interfaceName: parsed.data.ipSource === 'interface' ? parsed.data.interfaceName || null : null,
     ttl: parsed.data.ttl,
-    proxied: parsed.data.proxied,
+    proxied: provider[0].type === 'cloudflare' ? parsed.data.proxied : false,
     intervalSec: parsed.data.intervalSec,
     enabled: parsed.data.enabled,
     lastStatus: 'idle',
@@ -84,6 +89,19 @@ ddnsRoutes.patch('/:id', async (c) => {
   }
 
   const patch = parsed.data
+  const targetProviderId = patch.providerId ?? existing[0].providerId
+  const providerRows = await db
+    .select({ type: dnsProviders.type })
+    .from(dnsProviders)
+    .where(eq(dnsProviders.id, targetProviderId))
+    .limit(1)
+  const isCloudflare = providerRows[0]?.type === 'cloudflare'
+  const effectiveProxied = isCloudflare
+    ? patch.proxied
+    : patch.proxied !== undefined || patch.providerId !== undefined
+      ? false
+      : undefined
+
   await db
     .update(ddnsRules)
     .set({
@@ -95,7 +113,7 @@ ddnsRoutes.patch('/:id', async (c) => {
       ...(patch.ipSource !== undefined ? { ipSource: patch.ipSource } : {}),
       ...(patch.interfaceName !== undefined ? { interfaceName: patch.interfaceName } : {}),
       ...(patch.ttl !== undefined ? { ttl: patch.ttl } : {}),
-      ...(patch.proxied !== undefined ? { proxied: patch.proxied } : {}),
+      ...(effectiveProxied !== undefined ? { proxied: effectiveProxied } : {}),
       ...(patch.intervalSec !== undefined ? { intervalSec: patch.intervalSec } : {}),
       ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
       updatedAt: nowIso(),
@@ -117,13 +135,20 @@ ddnsRoutes.patch('/:id', async (c) => {
 
 ddnsRoutes.delete('/:id', async (c) => {
   const id = c.req.param('id')
-  const db = getDb()
-  const existing = await db.select().from(ddnsRules).where(eq(ddnsRules.id, id)).limit(1)
-  if (existing.length === 0) {
+  const deleteRemote = c.req.query('deleteRemote') !== 'false'
+
+  const result = await deleteDdnsRuleWithRemote(id, { deleteRemote })
+  if (!result) {
     return c.json({ error: '未找到指定 DDNS 规则' }, 404)
   }
 
-  await db.delete(ddnsRules).where(eq(ddnsRules.id, id))
+  const remoteSummary = !deleteRemote
+    ? '（保留远端 DNS 记录）'
+    : result.skippedShared
+      ? '（存在同记录的其他规则，已跳过删除远端 DNS 记录）'
+      : result.remoteDeleted
+        ? `（已同步删除远端 ${result.deletedCount} 条 ${result.rule.recordType} 记录）`
+        : `（远端 DNS 记录删除失败: ${result.remoteError}）`
 
   const user = c.get('user')
   await recordAuditLog({
@@ -131,10 +156,16 @@ ddnsRoutes.delete('/:id', async (c) => {
     action: 'ddns.delete',
     targetType: 'ddns_rule',
     targetId: id,
-    detail: `删除 DDNS 规则: ${existing[0].name}`,
+    detail: `删除 DDNS 规则: ${result.rule.name} (${result.fqdn})${remoteSummary}`,
   })
 
-  return c.json({ ok: true })
+  return c.json({
+    ok: true,
+    remoteDeleted: result.remoteDeleted,
+    deletedCount: result.deletedCount,
+    skippedShared: result.skippedShared,
+    remoteError: result.remoteError,
+  })
 })
 
 ddnsRoutes.post('/:id/sync', async (c) => {

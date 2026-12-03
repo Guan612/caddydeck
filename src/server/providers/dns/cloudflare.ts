@@ -4,6 +4,8 @@ import {
   candidateZonesForFqdn,
   type CreateTxtParams,
   type CreateTxtResult,
+  type DeleteAddressParams,
+  type DeleteAddressResult,
   type DeleteTxtParams,
   type DnsProviderAdapter,
   type FetchFn,
@@ -182,6 +184,26 @@ export class CloudflareDnsProvider implements DnsProviderAdapter {
       }),
     })
     return { recordId: created.id, changed: true }
+  }
+
+  async deleteAddressRecord(params: DeleteAddressParams): Promise<DeleteAddressResult> {
+    const fqdn = formatFqdn(params.domain, params.subdomain)
+    const zone = await this.resolveZone(params.domain)
+
+    const existing = await this.request<CfRecord[]>(
+      `/zones/${zone.id}/dns_records?type=${params.type}&name=${encodeURIComponent(fqdn)}`,
+    )
+    const matched = existing.filter(
+      (r) => r.name.toLowerCase() === fqdn && r.type === params.type,
+    )
+
+    for (const rec of matched) {
+      await this.request<{ id: string }>(`/zones/${zone.id}/dns_records/${rec.id}`, {
+        method: 'DELETE',
+      })
+    }
+
+    return { deletedCount: matched.length }
   }
 
   async createTxtRecord(params: CreateTxtParams): Promise<CreateTxtResult> {

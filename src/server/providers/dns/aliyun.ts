@@ -4,6 +4,8 @@ import {
   splitFqdnByZone,
   type CreateTxtParams,
   type CreateTxtResult,
+  type DeleteAddressParams,
+  type DeleteAddressResult,
   type DeleteTxtParams,
   type DnsProviderAdapter,
   type FetchFn,
@@ -186,6 +188,32 @@ export class AliyunDnsProvider implements DnsProviderAdapter {
       TTL: effectiveTtl,
     })
     return { recordId: created.RecordId, changed: true }
+  }
+
+  async deleteAddressRecord(params: DeleteAddressParams): Promise<DeleteAddressResult> {
+    const rr = params.subdomain.trim().toLowerCase() || '@'
+    const domain = params.domain.trim().toLowerCase()
+
+    const listResp = await this.rpc<{
+      DomainRecords?: { Record?: AliyunRecordItem[] }
+    }>('DescribeDomainRecords', {
+      DomainName: domain,
+      RRKeyWord: rr,
+      Type: params.type,
+      PageSize: 100,
+    })
+
+    const matched = (listResp.DomainRecords?.Record ?? []).filter(
+      (r) => r.RR.toLowerCase() === rr && r.Type === params.type,
+    )
+
+    for (const rec of matched) {
+      await this.rpc('DeleteDomainRecord', {
+        RecordId: rec.RecordId,
+      })
+    }
+
+    return { deletedCount: matched.length }
   }
 
   async createTxtRecord(params: CreateTxtParams): Promise<CreateTxtResult> {

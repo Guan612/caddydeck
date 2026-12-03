@@ -23,6 +23,7 @@ import {
 } from '@/components/ui'
 import {
   useCreateDomain,
+  useDeleteDdnsRule,
   useDeleteDomain,
   useDomains,
   useProviders,
@@ -180,9 +181,17 @@ function DomainsPage() {
   const { data: providersData } = useProviders()
   const syncProviderDomains = useSyncProviderDomains()
   const deleteDomain = useDeleteDomain()
+  const deleteDdnsRule = useDeleteDdnsRule()
 
   const [addOpen, setAddOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ManagedDomainDTO | null>(null)
+  const [deleteSubTarget, setDeleteSubTarget] = useState<{
+    id: string
+    name: string
+    fqdn: string
+    recordType: 'A' | 'AAAA'
+  } | null>(null)
+  const [deleteSubRemoteDns, setDeleteSubRemoteDns] = useState(true)
   const [syncingProviderId, setSyncingProviderId] = useState<string | null>(null)
 
   const domains = domainsData?.items ?? []
@@ -399,6 +408,22 @@ function DomainsPage() {
                               >
                                 {rule.lastIp ? rule.lastIp.slice(0, 15) : '待同步'}
                               </span>
+                              <button
+                                type="button"
+                                title={`删除子域名 ${rule.fqdn} 及对应 DNS 记录`}
+                                onClick={() => {
+                                  setDeleteSubRemoteDns(true)
+                                  setDeleteSubTarget({
+                                    id: rule.id,
+                                    name: rule.name,
+                                    fqdn: rule.fqdn,
+                                    recordType: rule.recordType,
+                                  })
+                                }}
+                                className="btn btn-ghost btn-xs btn-square h-5 min-h-0 w-5 text-error/70 hover:text-error"
+                              >
+                                <Trash2 size={11} />
+                              </button>
                             </span>
                           </li>
                         ))}
@@ -471,6 +496,82 @@ function DomainsPage() {
           }
         }}
       />
+
+      <Modal
+        open={deleteSubTarget !== null}
+        title="删除子域名 DDNS 规则"
+        onClose={() => {
+          if (!deleteDdnsRule.isPending) setDeleteSubTarget(null)
+        }}
+        width="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setDeleteSubTarget(null)}
+              disabled={deleteDdnsRule.isPending}
+              className="btn btn-ghost btn-sm"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={deleteDdnsRule.isPending}
+              className="btn btn-error btn-sm"
+              onClick={async () => {
+                if (!deleteSubTarget) return
+                try {
+                  const res = await deleteDdnsRule.mutateAsync({
+                    id: deleteSubTarget.id,
+                    deleteRemote: deleteSubRemoteDns,
+                  })
+                  if (!deleteSubRemoteDns) {
+                    show('子域名规则已删除（已保留远端 DNS 记录）')
+                  } else if (res.skippedShared) {
+                    show('子域名规则已删除（存在同记录的其他规则，已保留远端 DNS 记录）', 'info')
+                  } else if (res.remoteDeleted) {
+                    show(
+                      res.deletedCount > 0
+                        ? `子域名已删除，并已同步删除远端 ${res.deletedCount} 条 ${deleteSubTarget.recordType} 记录`
+                        : '子域名已删除（DNS 服务商上未找到对应记录）',
+                    )
+                  } else {
+                    show(
+                      `本地规则已删除，但远端 DNS 记录删除失败: ${res.remoteError ?? '未知错误'}`,
+                      'warning',
+                    )
+                  }
+                  setDeleteSubTarget(null)
+                } catch (err) {
+                  show(err instanceof Error ? err.message : '删除失败', 'error')
+                }
+              }}
+            >
+              {deleteDdnsRule.isPending ? (
+                <span className="loading loading-spinner loading-xs" />
+              ) : null}
+              {deleteDdnsRule.isPending ? '删除中…' : '确认删除'}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-sm leading-relaxed text-base-content/80">
+          <p>
+            确定要删除子域名规则「<span className="font-semibold">{deleteSubTarget?.name}</span>」(
+            <span className="font-mono text-primary">{deleteSubTarget?.fqdn}</span> ·{' '}
+            {deleteSubTarget?.recordType}) 吗？
+          </p>
+          <label className="flex cursor-pointer items-center gap-2 rounded-box border border-base-300 bg-base-200/60 px-3 py-2.5 text-xs">
+            <input
+              type="checkbox"
+              className="checkbox checkbox-error checkbox-xs"
+              checked={deleteSubRemoteDns}
+              onChange={(e) => setDeleteSubRemoteDns(e.target.checked)}
+            />
+            <span>同时删除 DNS 服务商上对应的 {deleteSubTarget?.recordType} 解析记录</span>
+          </label>
+        </div>
+      </Modal>
     </div>
   )
 }

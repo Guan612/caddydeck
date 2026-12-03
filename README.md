@@ -49,6 +49,29 @@ curl -fsSL https://raw.githubusercontent.com/Guan612/caddydeck/main/deploy/unins
 
 ---
 
+## 命令行工具（`caddydeck`）
+
+安装脚本会自动注册系统命令 `/usr/local/bin/caddydeck`（类似 `1pctl`），直接输入 **`caddydeck`** 即可打开交互式管理菜单，也支持快捷子命令：
+
+```bash
+caddydeck                             # 打开交互式管理菜单
+caddydeck status                      # 查看面板与 Caddy 服务状态、端口与业务统计
+caddydeck user-info                   # 查看管理员用户名、活跃会话数与面板地址
+caddydeck reset-password              # 重置管理员密码（回车可自动生成强密码，并吊销旧会话）
+caddydeck reset-password --random     # 直接重置为 16 位随机强密码
+caddydeck update username <新用户名>   # 修改管理员用户名
+caddydeck update port <新端口>         # 修改面板监听端口并自动重启
+caddydeck start|stop|restart          # 启停或重启服务
+caddydeck logs [dashboard|caddy]      # 查看面板或 Caddy 实时日志
+caddydeck backup                      # 备份数据库、证书与配置（0600 权限）
+caddydeck upgrade                     # 一键平滑升级到最新版本
+caddydeck uninstall                   # 卸载 CaddyDeck
+```
+
+> Docker 部署同样支持通过容器执行内置命令，例如：`docker exec -it ddns-proxy-dashboard caddydeck reset-password --random`。
+
+---
+
 ## 核心特性
 
 - **统一 DNS 服务商凭据**：原生支持 **Cloudflare**、**阿里云 DNS (AliDNS)**、**腾讯云 / DNSPod**，API 密钥经 AES-256-GCM 加密入库，前端脱敏展示并支持一键连通性测试。

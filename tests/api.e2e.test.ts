@@ -282,6 +282,62 @@ describe('API end-to-end flow (Better Auth + Drizzle + Hono + Caddy)', () => {
       fetchImpl: mockFetch as typeof globalThis.fetch,
     })
     expect(res2.status).toBe('unchanged')
+
+    // Create a second temporary DDNS rule and verify deleting it also removes the remote DNS record
+    const createRes2 = await req(
+      'POST',
+      '/api/ddns',
+      {
+        name: '临时子域名',
+        providerId: providers[0].id,
+        domain: 'example.com',
+        subdomain: 'temp',
+        recordType: 'A',
+        ipSource: 'public_api',
+        intervalSec: 300,
+      },
+      adminCookie,
+    )
+    expect(createRes2.status).toBe(201)
+    const { item: tempRule } = await createRes2.json()
+
+    const { deleteDdnsRuleWithRemote } = await import('@/server/services/ddns.service')
+    const deleteCalls: string[] = []
+    const deleteFetch = async (url: string | URL, init?: RequestInit) => {
+      const s = String(url)
+      deleteCalls.push(`${init?.method ?? 'GET'} ${s}`)
+      if (s.includes('/zones?name=')) {
+        return new Response(
+          JSON.stringify({ success: true, result: [{ id: 'z1', name: 'example.com' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (s.includes('/dns_records?')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ id: 'rec-temp-1', type: 'A', name: 'temp.example.com', content: '203.0.113.77', ttl: 300 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      if (init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ success: true, result: { id: 'rec-temp-1' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    }
+
+    const delResult = await deleteDdnsRuleWithRemote(tempRule.id, {
+      deleteRemote: true,
+      fetchImpl: deleteFetch as typeof globalThis.fetch,
+    })
+    expect(delResult).not.toBeNull()
+    expect(delResult!.remoteDeleted).toBe(true)
+    expect(delResult!.deletedCount).toBe(1)
+    expect(deleteCalls.some((c) => c.startsWith('DELETE ') && c.endsWith('/dns_records/rec-temp-1'))).toBe(true)
   })
 
   it('uploads a self-signed X.509 certificate pair and hot-reloads Caddy /load', async () => {

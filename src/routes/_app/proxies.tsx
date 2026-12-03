@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute } from '@tanstack/react-router'
-import { Braces, CheckCircle2, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Braces, CheckCircle2, Globe, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { z } from 'zod'
 import {
   ConfirmModal,
@@ -28,7 +28,7 @@ import {
   useUpdateProxyHost,
 } from '@/hooks/api'
 import { domainMatchesPattern, formatFqdn } from '@/lib/format'
-import type { ManagedDomainDTO, ProxyHostDTO } from '@/lib/schemas'
+import { isValidIpOrCidr, type ManagedDomainDTO, type ProxyHostDTO } from '@/lib/schemas'
 
 export const Route = createFileRoute('/_app/proxies')({
   component: ProxiesPage,
@@ -87,10 +87,41 @@ const UpstreamLine = z
       return false
     }
   }, '存在无效上游地址')
-const IpLine = z
-  .string()
-  .trim()
-  .regex(/^([0-9a-fA-F:.]+)(\/\d{1,3})?$/, '存在无效 IP/CIDR')
+const IpLine = z.string().trim().refine(isValidIpOrCidr, '存在无效 IP/CIDR')
+
+interface DdnsQuickOption {
+  fqdn: string
+  rootDomain: string
+  subdomain: string
+  ruleName: string
+  recordTypes: Array<'A' | 'AAAA'>
+}
+
+function extractDdnsQuickOptions(managedDomains: ManagedDomainDTO[]): DdnsQuickOption[] {
+  const byFqdn = new Map<string, DdnsQuickOption>()
+  for (const dom of managedDomains) {
+    for (const rule of dom.ddnsRules) {
+      // Proxy host domains cannot use wildcards
+      if (rule.subdomain.includes('*') || rule.fqdn.includes('*')) continue
+      const key = rule.fqdn.toLowerCase()
+      const existing = byFqdn.get(key)
+      if (existing) {
+        if (!existing.recordTypes.includes(rule.recordType)) {
+          existing.recordTypes.push(rule.recordType)
+        }
+      } else {
+        byFqdn.set(key, {
+          fqdn: key,
+          rootDomain: dom.domain.toLowerCase(),
+          subdomain: rule.subdomain.toLowerCase() || '@',
+          ruleName: rule.name,
+          recordTypes: [rule.recordType],
+        })
+      }
+    }
+  }
+  return Array.from(byFqdn.values())
+}
 
 function assembleProxyDomains(v: {
   domainInputMode: 'root' | 'manual'
@@ -271,6 +302,63 @@ function ProxyFormModal(props: {
   const createHost = useCreateProxyHost()
   const updateHost = useUpdateProxyHost()
   const isEdit = props.editing !== null
+  const ddnsQuickOptions = extractDdnsQuickOptions(props.managedDomains)
+
+  const handleToggleDdnsDomain = (
+    opt: DdnsQuickOption,
+    mode: 'root' | 'manual',
+    currentEntries: DomainEntryInput[],
+    currentManual: string,
+    currentName: string,
+  ) => {
+    if (!currentName.trim() && opt.ruleName.trim()) {
+      form.setFieldValue('name', opt.ruleName.trim())
+    }
+
+    if (mode === 'manual') {
+      const lines = currentManual
+        .split(/[\n,]/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+      const exists = lines.includes(opt.fqdn)
+      const next = exists ? lines.filter((l) => l !== opt.fqdn) : [...lines, opt.fqdn]
+      form.setFieldValue('manualDomains', next.join('\n'))
+      return
+    }
+
+    const matchIdx = currentEntries.findIndex(
+      (e) =>
+        e.rootDomain.trim().toLowerCase() === opt.rootDomain &&
+        (e.subdomain.trim().toLowerCase() || '@') === opt.subdomain,
+    )
+
+    if (matchIdx >= 0) {
+      // Unselect if multiple entries exist; otherwise clear subdomain
+      if (currentEntries.length > 1) {
+        form.setFieldValue(
+          'domainEntries',
+          currentEntries.filter((_, i) => i !== matchIdx),
+        )
+      } else {
+        form.setFieldValue('domainEntries', [{ subdomain: '', rootDomain: opt.rootDomain }])
+      }
+      return
+    }
+
+    // Fill the first blank row if present (initial state), otherwise append a new bound domain row
+    const blankIdx = currentEntries.findIndex((e) => e.subdomain.trim() === '')
+    if (blankIdx >= 0) {
+      const next = currentEntries.map((e, i) =>
+        i === blankIdx ? { subdomain: opt.subdomain, rootDomain: opt.rootDomain } : e,
+      )
+      form.setFieldValue('domainEntries', next)
+    } else {
+      form.setFieldValue('domainEntries', [
+        ...currentEntries,
+        { subdomain: opt.subdomain, rootDomain: opt.rootDomain },
+      ])
+    }
+  }
 
   const firstRoot = props.managedDomains[0]?.domain ?? ''
   const splitRes = props.editing
@@ -486,6 +574,7 @@ function ProxyFormModal(props: {
 
           <form.Subscribe
             selector={(s) => ({
+              name: s.values.name,
               domainInputMode: s.values.domainInputMode,
               domainEntries: s.values.domainEntries,
               manualDomains: s.values.manualDomains,
@@ -496,6 +585,7 @@ function ProxyFormModal(props: {
           >
             {(st) => {
               const assembled = assembleProxyDomains(st)
+              const selectedFqdns = new Set(assembled)
               const matchedCert =
                 st.enableHttps && assembled.length > 0
                   ? st.certificateId
@@ -512,6 +602,48 @@ function ProxyFormModal(props: {
 
               return (
                 <>
+                  {ddnsQuickOptions.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs text-base-content/60">
+                        <Globe size={12} className="text-info" />
+                        <span>快速选择已配置的 DDNS 域名：</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {ddnsQuickOptions.map((opt) => {
+                          const isSelected = selectedFqdns.has(opt.fqdn)
+                          return (
+                            <button
+                              key={opt.fqdn}
+                              type="button"
+                              onClick={() =>
+                                handleToggleDdnsDomain(
+                                  opt,
+                                  st.domainInputMode,
+                                  st.domainEntries,
+                                  st.manualDomains,
+                                  st.name,
+                                )
+                              }
+                              className={`btn btn-xs gap-1 font-mono ${
+                                isSelected ? 'btn-primary' : 'btn-outline border-base-300'
+                              }`}
+                              title={`点击${isSelected ? '取消' : '填入'} ${opt.fqdn} (${opt.ruleName})`}
+                            >
+                              <span>{opt.fqdn}</span>
+                              <span
+                                className={`text-[10px] ${
+                                  isSelected ? 'opacity-80' : 'text-base-content/50'
+                                }`}
+                              >
+                                {opt.recordTypes.join('/')}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
                   {st.domainInputMode === 'root' && props.managedDomains.length > 0 ? (
                     <form.Field name="domainEntries" mode="array">
                       {(arrayField) => {
@@ -520,50 +652,68 @@ function ProxyFormModal(props: {
                           : null
                         return (
                           <div className="space-y-2">
-                            {arrayField.state.value.map((_, idx) => (
-                              <div key={idx} className="flex items-center gap-2">
-                                <div className="join flex-1">
-                                  <form.Field name={`domainEntries[${idx}].subdomain`}>
-                                    {(field) => (
-                                      <input
-                                        className="input input-sm join-item w-32 font-mono sm:w-40"
-                                        value={field.state.value}
-                                        onBlur={field.handleBlur}
-                                        onChange={(e) => field.handleChange(e.target.value)}
-                                        placeholder="nas / ha / @"
-                                      />
-                                    )}
-                                  </form.Field>
-                                  <span className="btn btn-sm btn-disabled join-item px-2 font-mono text-base-content/60">
-                                    .
-                                  </span>
-                                  <form.Field name={`domainEntries[${idx}].rootDomain`}>
-                                    {(field) => (
-                                      <select
-                                        className="select select-sm join-item flex-1 font-mono"
-                                        value={field.state.value}
-                                        onChange={(e) => field.handleChange(e.target.value)}
-                                      >
-                                        {props.managedDomains.map((d) => (
-                                          <option key={d.id} value={d.domain}>
-                                            {d.domain}
-                                          </option>
-                                        ))}
-                                      </select>
-                                    )}
-                                  </form.Field>
+                            {arrayField.state.value.map((entry, idx) => {
+                              const datalistId = `ddns-subs-${idx}`
+                              const subSuggestions = ddnsQuickOptions.filter(
+                                (o) => o.rootDomain === entry.rootDomain.toLowerCase(),
+                              )
+                              return (
+                                <div key={idx} className="flex items-center gap-2">
+                                  <div className="join flex-1">
+                                    <form.Field name={`domainEntries[${idx}].subdomain`}>
+                                      {(field) => (
+                                        <>
+                                          <input
+                                            className="input input-sm join-item w-32 font-mono sm:w-40"
+                                            list={subSuggestions.length > 0 ? datalistId : undefined}
+                                            value={field.state.value}
+                                            onBlur={field.handleBlur}
+                                            onChange={(e) => field.handleChange(e.target.value)}
+                                            placeholder="nas / ha / @"
+                                          />
+                                          {subSuggestions.length > 0 ? (
+                                            <datalist id={datalistId}>
+                                              {subSuggestions.map((s) => (
+                                                <option key={s.fqdn} value={s.subdomain}>
+                                                  {s.fqdn} ({s.ruleName})
+                                                </option>
+                                              ))}
+                                            </datalist>
+                                          ) : null}
+                                        </>
+                                      )}
+                                    </form.Field>
+                                    <span className="btn btn-sm btn-disabled join-item px-2 font-mono text-base-content/60">
+                                      .
+                                    </span>
+                                    <form.Field name={`domainEntries[${idx}].rootDomain`}>
+                                      {(field) => (
+                                        <select
+                                          className="select select-sm join-item flex-1 font-mono"
+                                          value={field.state.value}
+                                          onChange={(e) => field.handleChange(e.target.value)}
+                                        >
+                                          {props.managedDomains.map((d) => (
+                                            <option key={d.id} value={d.domain}>
+                                              {d.domain}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      )}
+                                    </form.Field>
+                                  </div>
+                                  {arrayField.state.value.length > 1 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => arrayField.removeValue(idx)}
+                                      className="btn btn-ghost btn-sm btn-square text-base-content/50 hover:text-error"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  ) : null}
                                 </div>
-                                {arrayField.state.value.length > 1 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => arrayField.removeValue(idx)}
-                                    className="btn btn-ghost btn-sm btn-square text-base-content/50 hover:text-error"
-                                  >
-                                    <Trash2 size={14} />
-                                  </button>
-                                ) : null}
-                              </div>
-                            ))}
+                              )
+                            })}
                             <button
                               type="button"
                               onClick={() =>

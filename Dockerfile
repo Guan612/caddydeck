@@ -33,7 +33,9 @@ COPY --from=builder /app/dist ./dist
 
 RUN mkdir -p /app/data/certs /app/data/acme \
   && chown -R node:node /app/data \
-  && chmod 0700 /app/data /app/data/certs /app/data/acme
+  && chmod 0700 /app/data /app/data/certs /app/data/acme \
+  && printf '#!/bin/sh\nexec node /app/dist/prod-server.mjs "$@"\n' > /usr/local/bin/caddydeck \
+  && chmod 0755 /usr/local/bin/caddydeck
 
 USER node
 

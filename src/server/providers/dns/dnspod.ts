@@ -4,6 +4,8 @@ import {
   splitFqdnByZone,
   type CreateTxtParams,
   type CreateTxtResult,
+  type DeleteAddressParams,
+  type DeleteAddressResult,
   type DeleteTxtParams,
   type DnsProviderAdapter,
   type FetchFn,
@@ -221,6 +223,40 @@ export class DnspodDnsProvider implements DnsProviderAdapter {
       TTL: effectiveTtl,
     })
     return { recordId: String(created.RecordId), changed: true }
+  }
+
+  async deleteAddressRecord(params: DeleteAddressParams): Promise<DeleteAddressResult> {
+    const domain = params.domain.trim().toLowerCase()
+    const subdomain = params.subdomain.trim().toLowerCase() || '@'
+
+    let records: DnspodRecordItem[] = []
+    try {
+      const resp = await this.request<{ RecordList?: DnspodRecordItem[] }>('DescribeRecordList', {
+        Domain: domain,
+        Subdomain: subdomain,
+        RecordType: params.type,
+        Limit: 100,
+      })
+      records = resp.RecordList ?? []
+    } catch (err) {
+      const tcCode = (err as Error & { tcCode?: string }).tcCode
+      if (tcCode !== 'ResourceNotFound.NoDataOfRecord') {
+        throw err
+      }
+    }
+
+    const matched = records.filter(
+      (r) => r.Name.toLowerCase() === subdomain && r.Type === params.type,
+    )
+
+    for (const rec of matched) {
+      await this.request('DeleteRecord', {
+        Domain: domain,
+        RecordId: rec.RecordId,
+      })
+    }
+
+    return { deletedCount: matched.length }
   }
 
   async createTxtRecord(params: CreateTxtParams): Promise<CreateTxtResult> {

@@ -4,6 +4,7 @@ import { serveStatic } from '@hono/node-server/serve-static'
 import { Hono } from 'hono'
 import { createHonoApp } from './app'
 import { ensureBackgroundServicesStarted } from './bootstrap'
+import { isCliInvocation, runCliAndExit } from './cli'
 import { getConfig } from './config'
 import { serveDualStack } from './listener'
 import { securityHeadersMiddleware } from './security'
@@ -15,6 +16,11 @@ const clientDir = path.join(distDir, 'client')
 const tanstackServerPath = path.join(distDir, 'server', 'server.js')
 
 async function main() {
+  if (isCliInvocation()) {
+    await runCliAndExit()
+    return
+  }
+
   const cfg = getConfig()
 
   // Boot SQLite, Caddy initial sync, DDNS scheduler, and ACME renewal scheduler immediately
