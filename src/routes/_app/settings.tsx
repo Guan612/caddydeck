@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { createFileRoute } from '@tanstack/react-router'
-import { ArrowUpCircle, Copy, ExternalLink, KeyRound, RefreshCw, Save } from 'lucide-react'
+import { ArrowUpCircle, ExternalLink, KeyRound, RefreshCw, Save } from 'lucide-react'
 import { z } from 'zod'
 import {
   ConfirmModal,
@@ -711,25 +711,27 @@ function SystemUpdateSection(props: {
                   查看 Release 说明
                 </a>
               ) : null}
-
-              {manualUpgradeCmd ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(manualUpgradeCmd)
-                    props.onToast('已复制一键升级命令到剪贴板')
-                  }}
-                  className="btn btn-ghost btn-sm gap-1.5"
-                >
-                  <Copy size={14} />
-                  复制命令行升级脚本
-                </button>
-              ) : null}
             </div>
+
+            {manualUpgradeCmd ? (
+              <Field
+                label="命令行升级脚本"
+                hint="点击下方命令框自动全选，手动复制后在服务器终端执行（或直接运行 caddydeck upgrade）"
+              >
+                <input
+                  type="text"
+                  readOnly
+                  value={manualUpgradeCmd}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onClick={(e) => e.currentTarget.select()}
+                  className="input input-sm w-full bg-base-200/70 font-mono text-xs select-all"
+                />
+              </Field>
+            ) : null}
 
             {info.hasUpdate && !info.canSelfUpdate ? (
               <div className="text-xs text-base-content/55">
-                当前非 Linux 单文件二进制运行模式（如 Docker / 本地开发），请使用上方复制的脚本或重新拉取镜像升级。
+                当前非 Linux 单文件二进制运行模式（如 Docker / 本地开发），请使用上方命令行脚本或重新拉取镜像升级。
               </div>
             ) : null}
           </>
