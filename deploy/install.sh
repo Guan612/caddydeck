@@ -39,6 +39,7 @@ fi
 command -v tar >/dev/null 2>&1 || die "缺少 tar，请先安装 tar"
 command -v systemctl >/dev/null 2>&1 || die "缺少 systemd，不支持当前系统"
 command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum，无法验证二进制完整性"
+command -v sha512sum >/dev/null 2>&1 || die "缺少 sha512sum，无法验证二进制完整性"
 
 if command -v curl >/dev/null 2>&1; then
   DOWNLOADER="curl"
@@ -62,21 +63,26 @@ download_file() {
   fi
 }
 
-verify_sha256() {
+verify_checksum() {
   local file_path="$1"
   local sums_file="$2"
   local asset_name="$3"
   local expected
-  expected="$(awk -v name="$asset_name" '{ f=$2; sub(/^\*/, "", f); if (f == name) { print tolower($1); exit } }' "$sums_file")"
-  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
-    die "校验文件中未找到 ${asset_name} 的有效 SHA256 摘要，已中止安装"
+  expected="$(awk -v name="$asset_name" '{ f=$2; sub(/^\*/, "", f); sub(/\r$/, "", f); if (f == name) { print $1; exit } }' "$sums_file" | tr 'A-Z' 'a-z')"
+  local algo actual
+  if [[ "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    algo="SHA256"
+    actual="$(sha256sum "$file_path" | awk '{print $1}' | tr 'A-Z' 'a-z')"
+  elif [[ "$expected" =~ ^[0-9a-f]{128}$ ]]; then
+    algo="SHA512"
+    actual="$(sha512sum "$file_path" | awk '{print $1}' | tr 'A-Z' 'a-z')"
+  else
+    die "校验文件中未找到 ${asset_name} 的有效 SHA256/SHA512 摘要，已中止安装"
   fi
-  local actual
-  actual="$(sha256sum "$file_path" | awk '{print tolower($1)}')"
   if [[ "$actual" != "$expected" ]]; then
-    die "${asset_name} SHA256 校验失败 (期望 ${expected}，实际 ${actual})，已中止安装"
+    die "${asset_name} ${algo} 校验失败 (期望 ${expected}，实际 ${actual})，已中止安装"
   fi
-  log "SHA256 完整性校验通过: ${asset_name}"
+  log "${algo} 完整性校验通过: ${asset_name}"
 }
 
 with_gh_proxy() {
@@ -152,7 +158,7 @@ else
   if [[ -n "$SHA_URL" ]]; then
     log "从 GitHub 官方获取 SHA256SUMS.txt 并校验完整性..."
     download_file "$SHA_URL" "$TMP_SUMS" || die "无法从 GitHub 官方获取 SHA256SUMS.txt，为防止镜像投毒已中止安装"
-    verify_sha256 "$TMP_BIN" "$TMP_SUMS" "$ASSET_NAME"
+    verify_checksum "$TMP_BIN" "$TMP_SUMS" "$ASSET_NAME"
   fi
 fi
 
@@ -177,7 +183,7 @@ else
 
   download_file "$CADDY_GH_URL" "$TARBALL" || die "Caddy 下载失败，请检查服务器网络或设置 GH_PROXY 后重试"
   download_file "$CADDY_SUMS_URL" "$TMP_CADDY_SUMS" || die "无法从官方获取 Caddy 校验文件，已中止安装"
-  verify_sha256 "$TARBALL" "$TMP_CADDY_SUMS" "$CADDY_ASSET"
+  verify_checksum "$TARBALL" "$TMP_CADDY_SUMS" "$CADDY_ASSET"
   tar -xzf "$TARBALL" -C "$(dirname "$CADDY_BIN")" caddy || die "Caddy 解压失败"
   rm -f "$TARBALL"
   chmod 0755 "$CADDY_BIN"
