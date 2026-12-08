@@ -66,10 +66,15 @@ export function useRefreshPublicIp() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: () =>
-      apiRequest<{ publicIp: { ipv4: string | null; ipv6: string | null; checkedAt: string | null } }>(
-        '/api/dashboard/system/refresh-ip',
-        { method: 'POST' },
-      ),
+      apiRequest<{
+        publicIp: {
+          ipv4: string | null
+          ipv6: string | null
+          checkedAt: string | null
+          mismatch: boolean
+          mismatchDetail: string | null
+        }
+      }>('/api/dashboard/system/refresh-ip', { method: 'POST' }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['dashboard'] }),
   })
 }

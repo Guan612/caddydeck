@@ -2,19 +2,8 @@ import dgram from 'node:dgram'
 import net from 'node:net'
 import os from 'node:os'
 import type { NetworkInterfaceDTO } from '@/lib/schemas'
+import { getConfig } from '@/server/config'
 import type { FetchFn } from '@/server/providers/dns/types'
-
-const IPV4_ENDPOINTS = [
-  'https://4.ipw.cn',
-  'https://api4.ipify.org',
-  'https://ipv4.icanhazip.com',
-]
-
-const IPV6_ENDPOINTS = [
-  'https://6.ipw.cn',
-  'https://api6.ipify.org',
-  'https://ipv6.icanhazip.com',
-]
 
 function isUsablePublicIpv6(ip: string): boolean {
   const lower = ip.toLowerCase()
@@ -179,44 +168,115 @@ export async function probeInterfaceAddress(
   return { ip: pickInterfaceAddress(candidates, preferred, recordType), candidates }
 }
 
+function isGlobalIpv4(ip: string): boolean {
+  if (!net.isIPv4(ip)) return false
+  const [a, b] = ip.split('.').map(Number)
+  if (a === 0 || a === 10 || a === 127) return false
+  if (a === 169 && b === 254) return false
+  if (a === 172 && b >= 16 && b <= 31) return false
+  if (a === 192 && b === 168) return false
+  if (a === 100 && b >= 64 && b <= 127) return false // CGNAT 100.64.0.0/10
+  if (a >= 224) return false // multicast & reserved
+  return true
+}
+
+/** Address an echo service claims is our public exit address. */
+function isGlobalAddress(ip: string, recordType: 'A' | 'AAAA'): boolean {
+  return recordType === 'A' ? isGlobalIpv4(ip) : isUsablePublicIpv6(ip)
+}
+
+export interface IpEndpointResult {
+  endpoint: string
+  ip: string | null
+}
+
+export interface PublicIpProbe {
+  ip: string | null
+  results: IpEndpointResult[]
+  /** echo services disagree => a proxy / tunnel / multi-line egress is in play */
+  conflict: boolean
+  conflictDetail: string | null
+}
+
+async function queryIpEndpoint(
+  url: string,
+  recordType: 'A' | 'AAAA',
+  fetchImpl: FetchFn,
+): Promise<string | null> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 6000)
+  timer.unref?.()
+  try {
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ddns-proxy-dashboard/1.0' },
+    })
+    if (!res.ok) return null
+    const text = (await res.text()).trim().toLowerCase()
+    // Private answers from an echo service are never publishable (NAT / broken proxy)
+    return isGlobalAddress(text, recordType) ? text : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Resolve the host's public exit address.
+ *
+ * Every endpoint is queried in parallel instead of returning the first answer:
+ * when a transparent proxy (e.g. on the router) or a multi-line egress is
+ * involved, different echo services report *different* exit addresses, and
+ * publishing whichever one answered first silently points DNS at a proxy node.
+ * A strict majority wins; a split with no majority is reported as a conflict.
+ */
 export async function detectPublicIp(
   recordType: 'A' | 'AAAA',
   fetchImpl: FetchFn = globalThis.fetch,
-): Promise<string | null> {
-  const endpoints = recordType === 'A' ? IPV4_ENDPOINTS : IPV6_ENDPOINTS
-  const validator = recordType === 'A' ? net.isIPv4 : net.isIPv6
+  endpoints: string[] = recordType === 'A'
+    ? getConfig().publicIpEndpointsV4
+    : getConfig().publicIpEndpointsV6,
+): Promise<PublicIpProbe> {
+  const answers = await Promise.all(endpoints.map((url) => queryIpEndpoint(url, recordType, fetchImpl)))
 
-  for (const url of endpoints) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 5000)
-    try {
-      const res = await fetchImpl(url, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: { 'User-Agent': 'ddns-proxy-dashboard/1.0' },
-      })
-      if (!res.ok) continue
-      const text = (await res.text()).trim()
-      if (validator(text)) {
-        return text
-      }
-    } catch {
-      // try next fallback endpoint
-    } finally {
-      clearTimeout(timer)
-    }
+  const results: IpEndpointResult[] = endpoints.map((endpoint, i) => ({ endpoint, ip: answers[i] }))
+  const answered = answers.filter((ip): ip is string => Boolean(ip))
+  const counts = new Map<string, number>()
+  for (const ip of answered) counts.set(ip, (counts.get(ip) ?? 0) + 1)
+
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1])
+  const [topIp, topCount] = ranked[0] ?? [null, 0]
+  const conflict = counts.size > 1
+
+  return {
+    ip: topCount >= 2 ? topIp : ranked.length === 1 ? topIp : null,
+    results,
+    conflict,
+    conflictDetail: conflict
+      ? results
+          .map((r) => `${new URL(r.endpoint).hostname}=${r.ip ?? '失败'}`)
+          .join(', ')
+      : null,
   }
-  return null
 }
 
-let cachedPublicIp: {
+export interface PublicIpSnapshot {
   ipv4: string | null
   ipv6: string | null
   checkedAt: string | null
-} = {
+  /** an egress split was detected while probing either family */
+  mismatch: boolean
+  mismatchDetail: string | null
+}
+
+let cachedPublicIp: PublicIpSnapshot = {
   ipv4: null,
   ipv6: null,
   checkedAt: null,
+  mismatch: false,
+  mismatchDetail: null,
 }
 
 let lastRefreshMs = 0
@@ -224,21 +284,27 @@ let lastRefreshMs = 0
 export async function refreshPublicIpSnapshot(
   force = false,
   fetchImpl: FetchFn = globalThis.fetch,
-): Promise<{ ipv4: string | null; ipv6: string | null; checkedAt: string | null }> {
+): Promise<PublicIpSnapshot> {
   const now = Date.now()
   if (!force && lastRefreshMs > 0 && now - lastRefreshMs < 60_000) {
     return cachedPublicIp
   }
 
-  const [ipv4, ipv6] = await Promise.all([
+  const [v4, v6] = await Promise.all([
     detectPublicIp('A', fetchImpl),
     detectPublicIp('AAAA', fetchImpl),
   ])
+  const details = [v4, v6]
+    .filter((p) => p.conflict && p.conflictDetail)
+    .map((p) => p.conflictDetail as string)
+
   lastRefreshMs = now
   cachedPublicIp = {
-    ipv4,
-    ipv6,
+    ipv4: v4.ip,
+    ipv6: v6.ip,
     checkedAt: new Date(now).toISOString(),
+    mismatch: details.length > 0,
+    mismatchDetail: details.join(' | ') || null,
   }
   return cachedPublicIp
 }

@@ -91,9 +91,19 @@ dashboardRoutes.get('/overview', async (c) => {
     }
   }
 
+  const ipSnapshot = getCachedPublicIp()
+  if (ipSnapshot.mismatch) {
+    alerts.push({
+      level: 'warning',
+      category: 'ddns',
+      title: '公网 IP 探测结果不一致（疑似代理/多线路出口）',
+      detail: `${ipSnapshot.mismatchDetail ?? ''} —— 各探测源返回了不同地址，「公网 API 探测」得到的可能是代理节点而非本机真实出口 IP，建议将相关 DDNS 规则的 IP 来源改为「本机网卡」。`,
+    })
+  }
+
   const overview: DashboardOverviewDTO = {
     caddy,
-    publicIp: getCachedPublicIp(),
+    publicIp: ipSnapshot,
     stats: {
       proxiesTotal: proxies.length,
       proxiesEnabled: proxies.filter((p) => p.enabled).length,

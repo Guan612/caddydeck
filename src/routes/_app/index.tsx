@@ -31,7 +31,17 @@ function OverviewPage() {
         res.publicIp.ipv4 ? `IPv4: ${res.publicIp.ipv4}` : null,
         res.publicIp.ipv6 ? `IPv6: ${res.publicIp.ipv6}` : null,
       ].filter(Boolean)
-      toast.success(parts.length > 0 ? `公网 IP 已刷新（${parts.join(' · ')}）` : '探测完成，未检测到公网 IP')
+      if (!parts.length) {
+        toast.error('未检测到有效的公网 IP，请检查网络或改用本机网卡来源')
+        return
+      }
+      if (res.publicIp.mismatch) {
+        toast.warning(
+          `探测源返回了不同的出口 IP（${res.publicIp.mismatchDetail ?? ''}），可能存在代理/多线路出口`,
+        )
+        return
+      }
+      toast.success(`公网 IP 已刷新（${parts.join(' · ')}）`)
     } catch (err) {
       toast.error(err instanceof Error ? `公网 IP 刷新失败：${err.message}` : '公网 IP 刷新失败')
     }
@@ -57,6 +67,9 @@ function OverviewPage() {
 
   const { caddy, publicIp, stats, alerts, recentDdnsLogs, recentCertLogs, recentAuditLogs } =
     overview
+
+  const ipWarn = publicIp.mismatch
+  const ipSuffix = ipWarn ? '（探测源不一致，疑似代理出口）' : ''
 
   return (
     <div className="space-y-6">
@@ -92,23 +105,37 @@ function OverviewPage() {
       {/* Primary Network & Engine Stats */}
       <div className="stats stats-vertical lg:stats-horizontal w-full border border-base-300 bg-base-100 shadow-sm">
         <div className="stat">
-          <div className={`stat-figure ${publicIp.ipv4 ? 'text-success' : 'text-warning'}`}>
+          <div
+            className={`stat-figure ${publicIp.ipv4 && !ipWarn ? 'text-success' : 'text-warning'}`}
+            title={ipWarn ? (publicIp.mismatchDetail ?? undefined) : undefined}
+          >
             <Network size={26} />
           </div>
           <div className="stat-title">公网 IPv4</div>
-          <div className="stat-value font-mono text-lg">{publicIp.ipv4 ?? '未检测到'}</div>
-          <div className="stat-desc">用于 DDNS A 记录探测</div>
+          <div
+            className="stat-value font-mono text-lg"
+            title={ipWarn ? (publicIp.mismatchDetail ?? undefined) : undefined}
+          >
+            {publicIp.ipv4 ?? '未检测到'}
+          </div>
+          <div className="stat-desc">用于 DDNS A 记录探测{ipSuffix}</div>
         </div>
 
         <div className="stat">
-          <div className={`stat-figure ${publicIp.ipv6 ? 'text-success' : 'text-warning'}`}>
+          <div
+            className={`stat-figure ${publicIp.ipv6 && !ipWarn ? 'text-success' : 'text-warning'}`}
+            title={ipWarn ? (publicIp.mismatchDetail ?? undefined) : undefined}
+          >
             <Network size={26} />
           </div>
           <div className="stat-title">公网 IPv6</div>
-          <div className="stat-value truncate font-mono text-lg" title={publicIp.ipv6 ?? undefined}>
+          <div
+            className="stat-value truncate font-mono text-lg"
+            title={publicIp.ipv6 ?? undefined}
+          >
             {publicIp.ipv6 ?? '未检测到'}
           </div>
-          <div className="stat-desc">用于 DDNS AAAA 记录探测</div>
+          <div className="stat-desc">用于 DDNS AAAA 记录探测{ipSuffix}</div>
         </div>
 
         <div className="stat">

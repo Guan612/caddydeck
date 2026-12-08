@@ -547,6 +547,9 @@ export interface DashboardOverviewDTO {
     ipv4: string | null
     ipv6: string | null
     checkedAt: string | null
+    /** echo services disagreed => proxy / multi-line egress, the shown IP may not be the home IP */
+    mismatch: boolean
+    mismatchDetail: string | null
   }
   stats: {
     proxiesTotal: number

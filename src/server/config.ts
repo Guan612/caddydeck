@@ -1,5 +1,17 @@
 import path from 'node:path'
 
+export const DEFAULT_PUBLIC_IP_ENDPOINTS_V4 = [
+  'https://4.ipw.cn',
+  'https://api4.ipify.org',
+  'https://ipv4.icanhazip.com',
+]
+
+export const DEFAULT_PUBLIC_IP_ENDPOINTS_V6 = [
+  'https://6.ipw.cn',
+  'https://api6.ipify.org',
+  'https://ipv6.icanhazip.com',
+]
+
 export interface AppConfig {
   host: string
   port: number
@@ -17,6 +29,34 @@ export interface AppConfig {
   allowRemoteCaddyAdmin: boolean
   setupToken: string
   trustedOrigins: string[]
+  publicIpEndpointsV4: string[]
+  publicIpEndpointsV6: string[]
+}
+
+function parseIpEndpoints(
+  raw: string | undefined,
+  fallback: string[],
+  label: string,
+): string[] {
+  const entries = (raw ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (entries.length === 0) return fallback
+
+  const valid = entries.filter((value) => {
+    try {
+      const u = new URL(value)
+      return u.protocol === 'http:' || u.protocol === 'https:'
+    } catch {
+      return false
+    }
+  })
+  const dropped = entries.filter((v) => !valid.includes(v))
+  if (dropped.length > 0) {
+    console.warn(`[Config] ${label} 忽略了非法 URL: ${dropped.join(', ')}`)
+  }
+  return valid.length > 0 ? valid : fallback
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -48,6 +88,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     allowRemoteCaddyAdmin: env.ALLOW_REMOTE_CADDY_ADMIN === 'true',
     setupToken: (env.SETUP_TOKEN || '').trim(),
     trustedOrigins,
+    publicIpEndpointsV4: parseIpEndpoints(
+      env.DDNS_IP_ENDPOINTS_V4,
+      DEFAULT_PUBLIC_IP_ENDPOINTS_V4,
+      'DDNS_IP_ENDPOINTS_V4',
+    ),
+    publicIpEndpointsV6: parseIpEndpoints(
+      env.DDNS_IP_ENDPOINTS_V6,
+      DEFAULT_PUBLIC_IP_ENDPOINTS_V6,
+      'DDNS_IP_ENDPOINTS_V6',
+    ),
   }
 }
 

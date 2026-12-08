@@ -3,7 +3,7 @@ import { formatFqdn } from '@/lib/format'
 import type { DdnsLogDTO, DdnsRuleDTO } from '@/lib/schemas'
 import { ddnsLogs, ddnsRules, dnsProviders, getDb, newId, nowIso, type DdnsRuleRecord } from '@/server/db'
 import { getDnsProviderAdapterById, type FetchFn } from '@/server/providers/dns'
-import { detectPublicIp, probeInterfaceAddress } from './ip-detector'
+import { detectPublicIp, probeInterfaceAddress, type PublicIpProbe } from './ip-detector'
 
 const inFlightRules = new Set<string>()
 let ddnsTimer: NodeJS.Timeout | null = null
@@ -26,6 +26,11 @@ export interface SyncRuleOptions {
 function interfaceCandidatesHint(rule: DdnsRuleRecord, candidates: string[] | null): string {
   if (rule.ipSource !== 'interface' || !candidates || candidates.length <= 1) return ''
   return `（网卡 ${rule.interfaceName} 上的候选地址: ${candidates.join(', ')}）`
+}
+
+function publicProbeHint(probe: PublicIpProbe | null): string {
+  if (!probe?.conflict) return ''
+  return `（注意：各探测源结果不一致 ${probe.conflictDetail}，可能经代理/多线路出口）`
 }
 
 export function mapDdnsRuleToDTO(
@@ -107,6 +112,7 @@ export async function syncDdnsRule(
   try {
     let detectedIp: string | null = null
     let interfaceCandidates: string[] | null = null
+    let publicProbe: PublicIpProbe | null = null
     if (options.ipResolver) {
       detectedIp = await options.ipResolver(rule)
     } else if (rule.ipSource === 'interface') {
@@ -117,14 +123,22 @@ export async function syncDdnsRule(
       detectedIp = probe.ip
       interfaceCandidates = probe.candidates
     } else {
-      detectedIp = await detectPublicIp(rule.recordType, options.fetchImpl)
+      publicProbe = await detectPublicIp(rule.recordType, options.fetchImpl)
+      detectedIp = publicProbe.ip
     }
 
     if (!detectedIp) {
+      if (publicProbe?.conflict) {
+        throw new Error(
+          `公网 ${rule.recordType === 'A' ? 'IPv4' : 'IPv6'} 探测到多个不同的出口 IP：${publicProbe.conflictDetail}。` +
+            '当前网络可能存在透明代理或多线路出口，无法确定应该解析的地址，已跳过本次更新（避免将代理节点的 IP 写入解析记录），' +
+            '请将规则的 IP 来源改为「本机网卡」或在代理中将探测域名设为直连。',
+        )
+      }
       throw new Error(
         rule.ipSource === 'interface'
           ? `未在网卡 ${rule.interfaceName} 上检测到有效 ${rule.recordType === 'A' ? 'IPv4' : 'IPv6'} 地址`
-          : `公网 ${rule.recordType === 'A' ? 'IPv4' : 'IPv6'} 地址探测失败，请检查网络连接`,
+          : `公网 ${rule.recordType === 'A' ? 'IPv4' : 'IPv6'} 地址探测失败（所有探测源均无有效公网地址响应），请检查网络连接与代理设置`,
       )
     }
 
@@ -145,7 +159,7 @@ export async function syncDdnsRule(
         status: 'unchanged',
         oldIp: rule.lastIp,
         newIp: detectedIp,
-        message: `IP 未变化 (${detectedIp})，无需更新解析记录${interfaceCandidatesHint(rule, interfaceCandidates)}`,
+        message: `IP 未变化 (${detectedIp})，无需更新解析记录${interfaceCandidatesHint(rule, interfaceCandidates)}${publicProbeHint(publicProbe)}`,
       }
     }
 
@@ -161,8 +175,8 @@ export async function syncDdnsRule(
 
     const logStatus: 'updated' | 'unchanged' = upsertRes.changed ? 'updated' : 'unchanged'
     const message = upsertRes.changed
-      ? `解析记录已更新: ${rule.lastIp ?? '无'} -> ${detectedIp}${interfaceCandidatesHint(rule, interfaceCandidates)}`
-      : `远端解析记录已与当前 IP 一致 (${detectedIp})${interfaceCandidatesHint(rule, interfaceCandidates)}`
+      ? `解析记录已更新: ${rule.lastIp ?? '无'} -> ${detectedIp}${interfaceCandidatesHint(rule, interfaceCandidates)}${publicProbeHint(publicProbe)}`
+      : `远端解析记录已与当前 IP 一致 (${detectedIp})${interfaceCandidatesHint(rule, interfaceCandidates)}${publicProbeHint(publicProbe)}`
 
     await db
       .update(ddnsRules)

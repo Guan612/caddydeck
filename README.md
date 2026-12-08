@@ -75,7 +75,7 @@ caddydeck uninstall                   # 卸载 CaddyDeck
 ## 核心特性
 
 - **统一 DNS 服务商凭据**：原生支持 **Cloudflare**、**阿里云 DNS (AliDNS)**、**腾讯云 / DNSPod**，API 密钥经 AES-256-GCM 加密入库，前端脱敏展示并支持一键连通性测试。
-- **DDNS 动态解析**：支持 `A` (IPv4) / `AAAA` (IPv6)，支持公网多源回退探测与本机网卡地址直读（自动过滤 ULA 与 link-local；网卡存在多个地址时优先采用系统默认出口地址所在前缀，自动跳过 IPv6 旧前缀的废弃地址），IP 未变更时自动跳过远端更新，完整记录历史变更日志。
+- **DDNS 动态解析**：支持 `A` (IPv4) / `AAAA` (IPv6)，支持公网多源并行探测（各探测源返回不同出口 IP 时判定为代理/多线路出口，拒绝随机采纳其中一个）与本机网卡地址直读（自动过滤 ULA 与 link-local；网卡存在多个地址时优先采用系统默认出口地址所在前缀，自动跳过 IPv6 旧前缀的废弃地址），IP 未变更时自动跳过远端更新，完整记录历史变更日志。
 - **ACME 自动证书签发与续签**：
   - 支持 **Let's Encrypt**（正式 / Staging 测试）与 **ZeroSSL**（EAB）。
   - 支持 **DNS-01**（含 `*.domain.com` 泛域名，内置 DNS TXT 传播轮询与自动清理）、**HTTP-01** 以及 **手动 PEM 导入**（自动校验证书与私钥配对关系）。
@@ -187,6 +187,8 @@ pnpm start
 | `ALLOW_REMOTE_CADDY_ADMIN` | `false` | 允许连接非回环地址的 Caddy Admin API（始终禁止 `0.0.0.0` / `::`） |
 | `SETUP_TOKEN` | 留空 | 可选：首次部署初始化 `/api/auth/setup` 时要求校验的一次性令牌 |
 | `TRUSTED_ORIGINS` | 留空 | 可选：额外允许的 Origin 列表（逗号分隔，如 `https://panel.example.com`） |
+| `DDNS_IP_ENDPOINTS_V4` | 内置 3 个 | 可选：自定义 IPv4 公网探测源（逗号分隔）。路由器透明代理导致探测到代理节点 IP 时，指向一个走直连的地址回显服务 |
+| `DDNS_IP_ENDPOINTS_V6` | 内置 3 个 | 可选：自定义 IPv6 公网探测源，同上 |
 
 ---
 
