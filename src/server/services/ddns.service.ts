@@ -3,7 +3,7 @@ import { formatFqdn } from '@/lib/format'
 import type { DdnsLogDTO, DdnsRuleDTO } from '@/lib/schemas'
 import { ddnsLogs, ddnsRules, dnsProviders, getDb, newId, nowIso, type DdnsRuleRecord } from '@/server/db'
 import { getDnsProviderAdapterById, type FetchFn } from '@/server/providers/dns'
-import { detectIpFromInterface, detectPublicIp } from './ip-detector'
+import { detectPublicIp, probeInterfaceAddress } from './ip-detector'
 
 const inFlightRules = new Set<string>()
 let ddnsTimer: NodeJS.Timeout | null = null
@@ -21,6 +21,11 @@ export interface SyncRuleOptions {
   force?: boolean
   fetchImpl?: FetchFn
   ipResolver?: (rule: DdnsRuleRecord) => Promise<string | null>
+}
+
+function interfaceCandidatesHint(rule: DdnsRuleRecord, candidates: string[] | null): string {
+  if (rule.ipSource !== 'interface' || !candidates || candidates.length <= 1) return ''
+  return `（网卡 ${rule.interfaceName} 上的候选地址: ${candidates.join(', ')}）`
 }
 
 export function mapDdnsRuleToDTO(
@@ -101,13 +106,16 @@ export async function syncDdnsRule(
 
   try {
     let detectedIp: string | null = null
+    let interfaceCandidates: string[] | null = null
     if (options.ipResolver) {
       detectedIp = await options.ipResolver(rule)
     } else if (rule.ipSource === 'interface') {
       if (!rule.interfaceName) {
         throw new Error('规则选择了本机网卡来源，但未指定网卡名称')
       }
-      detectedIp = detectIpFromInterface(rule.interfaceName, rule.recordType)
+      const probe = await probeInterfaceAddress(rule.interfaceName, rule.recordType)
+      detectedIp = probe.ip
+      interfaceCandidates = probe.candidates
     } else {
       detectedIp = await detectPublicIp(rule.recordType, options.fetchImpl)
     }
@@ -137,7 +145,7 @@ export async function syncDdnsRule(
         status: 'unchanged',
         oldIp: rule.lastIp,
         newIp: detectedIp,
-        message: `IP 未变化 (${detectedIp})，无需更新解析记录`,
+        message: `IP 未变化 (${detectedIp})，无需更新解析记录${interfaceCandidatesHint(rule, interfaceCandidates)}`,
       }
     }
 
@@ -153,8 +161,8 @@ export async function syncDdnsRule(
 
     const logStatus: 'updated' | 'unchanged' = upsertRes.changed ? 'updated' : 'unchanged'
     const message = upsertRes.changed
-      ? `解析记录已更新: ${rule.lastIp ?? '无'} -> ${detectedIp}`
-      : `远端解析记录已与当前 IP 一致 (${detectedIp})`
+      ? `解析记录已更新: ${rule.lastIp ?? '无'} -> ${detectedIp}${interfaceCandidatesHint(rule, interfaceCandidates)}`
+      : `远端解析记录已与当前 IP 一致 (${detectedIp})${interfaceCandidatesHint(rule, interfaceCandidates)}`
 
     await db
       .update(ddnsRules)

@@ -520,7 +520,12 @@ function IpSourceRow({
               ? extractFieldError(field.state.meta.errors)
               : null
             return (
-              <Field label="网卡名称" required error={err}>
+              <Field
+                label="网卡名称"
+                required
+                error={err}
+                hint="网卡上有多个地址时，优先使用系统默认出口地址"
+              >
                 <select
                   className={fieldSelectClass(Boolean(err))}
                   value={field.state.value}
@@ -532,7 +537,8 @@ function IpSourceRow({
                     const addrs = recordType === 'AAAA' ? n.ipv6 : n.ipv4
                     const preview =
                       addrs.length > 0
-                        ? addrs[0] + (addrs.length > 1 ? ` +${addrs.length - 1}` : '')
+                        ? addrs.slice(0, 2).join(' / ') +
+                          (addrs.length > 2 ? ` +${addrs.length - 2}` : '')
                         : `无 ${recordType === 'AAAA' ? 'IPv6' : 'IPv4'} 地址`
                     return (
                       <option key={n.name} value={n.name}>
