@@ -290,6 +290,36 @@ const ProxyFormSchema = z
     }
   })
 
+/** Toggle with its label glued to the switch plus a one-line explanation. */
+function LabeledToggle(props: {
+  title: string
+  hint: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (value: boolean) => void
+}) {
+  return (
+    <label
+      title={props.hint}
+      className={`flex flex-col gap-1 text-xs ${
+        props.disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'
+      }`}
+    >
+      <span className="flex items-center gap-2 font-medium">
+        <input
+          type="checkbox"
+          className={toggleClass}
+          checked={props.checked}
+          disabled={props.disabled}
+          onChange={(e) => props.onChange(e.target.checked)}
+        />
+        <span>{props.title}</span>
+      </span>
+      <span className="pl-1 leading-snug text-base-content/55">{props.hint}</span>
+    </label>
+  )
+}
+
 function ProxyFormModal(props: {
   editing: ProxyHostDTO | null
   activeCerts: Array<{ id: string; name: string; domains: string[] }>
@@ -808,46 +838,41 @@ function ProxyFormModal(props: {
         <div className="grid grid-cols-3 gap-3 rounded-box border border-base-300 bg-base-200/60 p-3">
           <form.Field name="enableHttps">
             {(field) => (
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                <span>启用 HTTPS</span>
-                <input
-                  type="checkbox"
-                  className={toggleClass}
-                  checked={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.checked)}
-                />
-              </label>
+              <LabeledToggle
+                title="启用 HTTPS"
+                hint="为该站点开启 HTTPS 监听，证书留空时按域名自动匹配"
+                checked={field.state.value}
+                onChange={(v) => field.handleChange(v)}
+              />
             )}
           </form.Field>
           <form.Subscribe selector={(s) => s.values.enableHttps}>
             {(enableHttps) => (
               <form.Field name="forceHttps">
                 {(field) => (
-                  <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                    <span>强制 HTTPS</span>
-                    <input
-                      type="checkbox"
-                      className={toggleClass}
-                      checked={field.state.value}
-                      disabled={!enableHttps}
-                      onChange={(e) => field.handleChange(e.target.checked)}
-                    />
-                  </label>
+                  <LabeledToggle
+                    title="强制 HTTPS"
+                    hint={
+                      enableHttps
+                        ? 'HTTP 访问按 308 跳转到 HTTPS（需全局开启 HTTP 监听）'
+                        : '需先启用 HTTPS 后才能设置'
+                    }
+                    checked={field.state.value}
+                    disabled={!enableHttps}
+                    onChange={(v) => field.handleChange(v)}
+                  />
                 )}
               </form.Field>
             )}
           </form.Subscribe>
           <form.Field name="upstreamTlsSkipVerify">
             {(field) => (
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                <span>跳过上游 TLS</span>
-                <input
-                  type="checkbox"
-                  className={toggleClass}
-                  checked={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.checked)}
-                />
-              </label>
+              <LabeledToggle
+                title="跳过上游 TLS"
+                hint="上游为 https:// 自签/内网证书时，不校验其证书；上游是 http:// 时无效"
+                checked={field.state.value}
+                onChange={(v) => field.handleChange(v)}
+              />
             )}
           </form.Field>
         </div>
@@ -909,28 +934,22 @@ function ProxyFormModal(props: {
         <div className="grid grid-cols-2 gap-3 rounded-box border border-base-300 bg-base-200/60 p-3">
           <form.Field name="sseEnabled">
             {(field) => (
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                <span>SSE 流式转发（禁用缓冲）</span>
-                <input
-                  type="checkbox"
-                  className={toggleClass}
-                  checked={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.checked)}
-                />
-              </label>
+              <LabeledToggle
+                title="SSE 流式转发（禁用缓冲）"
+                hint="关闭 Caddy 响应缓冲，SSE / 大模型流式接口建议开启"
+                checked={field.state.value}
+                onChange={(v) => field.handleChange(v)}
+              />
             )}
           </form.Field>
           <form.Field name="enabled">
             {(field) => (
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-medium">
-                <span>启用站点</span>
-                <input
-                  type="checkbox"
-                  className={toggleClass}
-                  checked={field.state.value}
-                  onChange={(e) => field.handleChange(e.target.checked)}
-                />
-              </label>
+              <LabeledToggle
+                title="启用站点"
+                hint="关闭后 Caddy 不再对外代理该站点，保留配置可随时恢复"
+                checked={field.state.value}
+                onChange={(v) => field.handleChange(v)}
+              />
             )}
           </form.Field>
         </div>
